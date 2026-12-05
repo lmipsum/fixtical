@@ -1,0 +1,8 @@
+# Commit messages follow the shared lmipsum commit rules (lmipsum/.github,
+# commit-rules/); `pre-commit install` sets up the commit-msg hook.
+default_install_hook_types: [commit-msg]
+repos:
+  - repo: https://github.com/lmipsum/.github
+    rev: v1.0.1
+    hooks:
+      - id: commit-rules

@@ -18,6 +18,7 @@ nothing fetched that a calendar does not need.
 
 ```sh
 npm ci
+pip install pre-commit && pre-commit install   # the commit-msg hook
 npm run typecheck
 npm run lint
 npm test
@@ -35,6 +36,7 @@ besides the bundle.
 - Commit the rebuilt `dist/` with every change to `src/`: CI fails when it is out of date.
 - Explain _why_ in comments where a source forces something unusual.
 - Write code, comments, commit messages and issues in English.
+- Start each commit subject with a [Conventional Commits](https://www.conventionalcommits.org/) type and no scope, and reference an issue in the message (`Closes #12`): the commit-msg hook (`pre-commit install`) and CI check it.
 
 ## No secrets, no personal setups
 
