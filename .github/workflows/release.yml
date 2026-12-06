@@ -1,0 +1,43 @@
+name: release
+
+# Releases through the shared release flow (lmipsum/.github); a release also
+# moves the major tag (v1) that workflows pin the action by.
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: release
+
+jobs:
+  release-please:
+    uses: lmipsum/.github/.github/workflows/release-please.yml@main
+    with:
+      client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+    secrets:
+      private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+  major-tag:
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write # pushes the major tag
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0 # the release tag
+      - name: Move the major tag to the release
+        env:
+          # From the release flow, as data: never put into the script itself.
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+          VERSION: ${{ needs.release-please.outputs.version }}
+        run: |
+          major="v${VERSION%%.*}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f -a "$major" -m "$major" "$TAG^{commit}"
+          git push -f origin "refs/tags/$major"

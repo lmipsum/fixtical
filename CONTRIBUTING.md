@@ -50,5 +50,6 @@ Open pull requests against the `dev` branch. CI must be green before review.
 
 ## Releases
 
-Raise the version in `package.json` on `dev`, merge `dev` into `main`, then tag the merge commit
-`vX.Y.Z`, move the major tag (`v1`) to it and publish a GitHub release from the tag.
+release-please keeps a release pull request open on `main` with the next version from the commit
+types. Merging it tags `vX.Y.Z`, publishes the GitHub release and moves the major tag (`v1`) to it
+(`.github/workflows/release.yml`).
