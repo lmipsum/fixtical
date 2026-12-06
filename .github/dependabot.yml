@@ -1,12 +1,15 @@
 version: 2
 
 # Weekly grouped updates against dev; they reach main through the normal merge.
+# A new version waits a week first (security updates do not).
 updates:
   - package-ecosystem: "github-actions"
     directory: "/"
     target-branch: "dev"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: "build"
     groups:
@@ -18,6 +21,8 @@ updates:
     target-branch: "dev"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: "build"
     groups:
@@ -27,3 +32,16 @@ updates:
       # The types follow the Node major the action runs on (runs.using in action.yml).
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: "pre-commit"
+    directory: "/"
+    target-branch: "dev"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "build"
+    groups:
+      pre-commit:
+        patterns: ["*"]

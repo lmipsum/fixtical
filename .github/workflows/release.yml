@@ -27,8 +27,9 @@ jobs:
     permissions:
       contents: write # pushes the major tag
     steps:
+      # The step below pushes with the checkout's credentials; this job uploads nothing.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
+        with: # zizmor: ignore[artipacked]
           fetch-depth: 0 # the release tag
       - name: Move the major tag to the release
         env:
