@@ -16,8 +16,8 @@ describe("ntfy", () => {
 
   it("reads the topic of a setting, a pasted address cut back to its name", () => {
     expect(parseTopic("my_topic")).toBe("my_topic");
-    expect(parseTopic("https://ntfy.sh/my_topic/")).toBe("my_topic");
-    expect(parseTopic("ntfy.sh/my_topic")).toBe("my_topic");
+    expect(parseTopic("https://ntfy.sh/my_topic/")).toBe("my_topic"); // gitleaks:allow
+    expect(parseTopic("ntfy.sh/my_topic")).toBe("my_topic"); // gitleaks:allow
     expect(parseTopic("https://example.com/my_topic")).toBeNull();
     expect(parseTopic("ntfy.sh/")).toBeNull();
   });
