@@ -1,12 +1,11 @@
 import { appendFile } from "node:fs/promises";
 import { collectNotes } from "./annotations.ts";
-import { build, type CalendarResult, fetchDue } from "./build.ts";
+import { type CalendarResult, fetchDue } from "./build.ts";
 import { type Config, ConfigError, loadConfig, readConfig } from "./config.ts";
-import { Geocoder } from "./geocode.ts";
 import { Client, defaultFetch, type FetchLike } from "./http.ts";
-import { isTopic, sendNtfy } from "./notify/ntfy.ts";
-import { contentDigest, writeDirectory } from "./publish/directory.ts";
+import { parseTopic, sendNtfy } from "./notify/ntfy.ts";
 import { Gist, GistError } from "./publish/gist.ts";
+import { buildSite, type Keys, readKeys } from "./site.ts";
 import { emptyState, parseState, readState, STATE_FILE, type State } from "./state.ts";
 import { NOTIFY } from "./texts.ts";
 
@@ -87,6 +86,60 @@ async function notify(results: readonly CalendarResult[], topic: string, fetchFn
   }
 }
 
+/** The credentials of the environment; the ntfy topic is null when it names none. */
+interface Credentials {
+  token?: string;
+  gistId?: string;
+  topicSetting?: string;
+  topic: string | null;
+  keys: Keys;
+}
+
+function readCredentials(env: Env): Credentials {
+  const topicSetting = env.FIXTICAL_NTFY_TOPIC?.trim();
+  return {
+    token: env.FIXTICAL_GIST_TOKEN?.trim(),
+    gistId: env.FIXTICAL_GIST_ID?.trim(),
+    topicSetting,
+    topic: topicSetting ? parseTopic(topicSetting) : null,
+    keys: readKeys(env),
+  };
+}
+
+/** Hides the credentials, and every form of them the run could print, from the log. */
+function maskCredentials(c: Credentials): void {
+  mask(c.token, c.gistId, c.topicSetting, c.topic ?? undefined, c.topic ? `ntfy.sh/${c.topic}` : undefined);
+  mask(c.keys.googleKey, ...Object.values(c.keys.sources));
+}
+
+/**
+ * The configuration: the FIXTICAL_CONFIG variable, when set, takes the place of the file.
+ * Null when it is invalid, its problems reported; `config` is null when there is none.
+ */
+async function loadActionConfig(env: Env): Promise<{ config: Config | null; path: string } | null> {
+  const path = input(env, "config") || "fixtical.yml";
+  const text = env.FIXTICAL_CONFIG?.trim();
+  const name = text ? "FIXTICAL_CONFIG" : "fixtical.yml";
+  try {
+    return { config: text ? loadConfig(text, name) : await readConfig(path), path };
+  } catch (e) {
+    if (!(e instanceof ConfigError)) throw e;
+    for (const problem of e.problems) command("error", problem, name);
+    return null;
+  }
+}
+
+/** The warnings and errors of the builds, the job summary and the outputs; the exit code. */
+async function report(env: Env, results: readonly CalendarResult[], changed: boolean): Promise<number> {
+  for (const r of results) {
+    if (r.error) command(r.ics ? "warning" : "error", r.error, r.slug);
+  }
+  await addSummary(env, summaryTable(results));
+  await setOutput(env, "configured", "true");
+  await setOutput(env, "changed", String(changed));
+  return results.some((r) => !r.ics) ? 1 : 0;
+}
+
 /**
  * The action: builds the configured calendars into `out` and, with a gist
  * token and id, keeps the state in that gist. Credentials come from the
@@ -97,37 +150,23 @@ export async function run(
   client: Client = new Client(),
   fetchFn: FetchLike = defaultFetch,
 ): Promise<number> {
-  const token = env.FIXTICAL_GIST_TOKEN?.trim();
-  const gistId = env.FIXTICAL_GIST_ID?.trim();
-  const rawTopic = env.FIXTICAL_NTFY_TOPIC?.trim();
-  // The topic name only; a full address pasted by mistake is cut back to it.
-  const topic = rawTopic?.replace(/^(?:https?:\/\/)?ntfy\.sh\//, "").replace(/\/+$/, "");
-  const googleKey = env.FIXTICAL_GOOGLE_MAPS_KEY?.trim();
-  const mvlszKey = env.FIXTICAL_MVLSZ_KEY?.trim();
-  mask(token, gistId, rawTopic, topic, topic && `ntfy.sh/${topic}`, googleKey, mvlszKey);
-  if (topic && !isTopic(topic))
+  const credentials = readCredentials(env);
+  maskCredentials(credentials);
+  const { topic } = credentials;
+  if (credentials.topicSetting && !topic)
     command("warning", "FIXTICAL_NTFY_TOPIC is not an ntfy topic name; notifications are off.");
-  const notifyTopic = topic && isTopic(topic) ? topic : null;
 
-  const configPath = input(env, "config") || "fixtical.yml";
-  // The FIXTICAL_CONFIG variable, when set, takes the place of the file.
-  const configText = env.FIXTICAL_CONFIG?.trim();
-  const configName = configText ? "FIXTICAL_CONFIG" : "fixtical.yml";
-  const out = input(env, "out") || "public";
-  let config: Config | null;
-  try {
-    config = configText ? loadConfig(configText, configName) : await readConfig(configPath);
-  } catch (e) {
-    if (!(e instanceof ConfigError)) throw e;
-    for (const problem of e.problems) command("error", problem, configName);
-    return 1;
-  }
+  const loaded = await loadActionConfig(env);
+  if (!loaded) return 1;
+  const { config } = loaded;
   if (!config) {
-    await addSummary(env, `Not configured: add ${configPath} to build calendars.`);
+    await addSummary(env, `Not configured: add ${loaded.path} to build calendars.`);
     await setOutput(env, "configured", "false");
     return 0;
   }
 
+  const out = input(env, "out") || "public";
+  const { token, gistId } = credentials;
   const gist = token && gistId ? new Gist(token, gistId, fetchFn) : null;
   try {
     const gistFiles = gist ? await gist.files() : null;
@@ -138,33 +177,26 @@ export async function run(
     // The sources are read every few hours, or when asked; in between the calendars are
     // built from the fixtures read last, with the current annotations and links.
     const fetch = input(env, "fetch") === "always" || fetchDue(state, now);
-    const { results, state: next } = await build(config, state, client, now, {
+    const { results, state: next } = await buildSite(config, state, client, now, {
+      out,
+      siteUrl: input(env, "site_url"),
       annotations,
-      geocoder: fetch ? new Geocoder({ googleKey, fetch: fetchFn }) : null,
-      keys: { mvlsz: mvlszKey },
       fetch,
+      keys: credentials.keys,
+      fetchFn,
     });
-    if (Object.keys(notes).length) next.notes = notes;
-    next.digest = contentDigest(results, config.pages);
     // Reading the sources changes the state, which is published too.
     const changed = fetch || next.digest !== state.digest;
-    await writeDirectory(out, results, next, { siteUrl: input(env, "site_url") }, config.pages);
     // The gist keeps the state with the annotations, which the published one leaves out.
+    if (Object.keys(notes).length) next.notes = notes;
     const stateText = `${JSON.stringify(next)}\n`;
     if (gist && gistFiles?.get(STATE_FILE) !== stateText) await gist.update({ [STATE_FILE]: stateText });
-    if (notifyTopic) await notify(results, notifyTopic, fetchFn);
+    if (topic) await notify(results, topic, fetchFn);
     if (input(env, "notify_test") === "true") {
-      const sent = notifyTopic && (await sendNtfy(notifyTopic, "fixtical", NOTIFY.test, fetchFn));
+      const sent = topic && (await sendNtfy(topic, "fixtical", NOTIFY.test, fetchFn));
       command(sent ? "notice" : "warning", sent ? "Test notification sent." : "Test notification not sent.");
     }
-
-    for (const r of results) {
-      if (r.error) command(r.ics ? "warning" : "error", r.error, r.slug);
-    }
-    await addSummary(env, summaryTable(results));
-    await setOutput(env, "configured", "true");
-    await setOutput(env, "changed", String(changed));
-    return results.some((r) => !r.ics) ? 1 : 0;
+    return await report(env, results, changed);
   } catch (e) {
     if (!(e instanceof GistError || e instanceof StateError)) throw e;
     command("error", e.message, e instanceof GistError ? "gist" : "state");

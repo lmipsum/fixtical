@@ -1,4 +1,4 @@
-import { isRecord } from "./util.ts";
+import { isRecord, SLUG_RE } from "./util.ts";
 
 /** A link's name: one text, or one per language (`{"hu": ..., "en": ...}`). */
 export type Label = string | Record<string, string>;
@@ -112,7 +112,6 @@ export function addAnnotations(into: Annotations, text: string, now: Date, maxAg
   return problems;
 }
 
-const PRODUCER_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const MAX_NOTE_LENGTH = 65536;
 
 /** When an annotation file was written (its updated_at), or NaN. */
@@ -140,7 +139,7 @@ export function dispatchedNote(payload: string): { producer: string; text: strin
   }
   if (!isRecord(data) || data.annotations === undefined) return null;
   const producer = typeof data.producer === "string" ? data.producer : "";
-  if (!PRODUCER_RE.test(producer)) return "dispatch: producer: lowercase letters, digits and dashes";
+  if (!SLUG_RE.test(producer)) return "dispatch: producer: lowercase letters, digits and dashes";
   const text = JSON.stringify(data.annotations);
   if (text.length > MAX_NOTE_LENGTH) return "dispatch: annotations too large";
   return { producer, text };

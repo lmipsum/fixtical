@@ -31,6 +31,8 @@ besides the bundle.
 ## Style
 
 - Follow the existing code: TypeScript in strict mode, formatted and linted by Biome (`npm run format`).
+- Keep the page's HTML shell, CSS, script and icons as files in [`src/formats/assets/`](src/formats/assets/),
+  not in TypeScript strings.
 - Add or update tests for every behaviour change; coverage must stay above the thresholds in
   [`vitest.config.ts`](vitest.config.ts). Sources are tested against recorded pages, never the live site.
 - Commit the rebuilt `dist/` with every change to `src/`: CI fails when it is out of date.

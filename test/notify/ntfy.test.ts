@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { encodeHeader, isTopic, sendNtfy } from "../../src/notify/ntfy.ts";
+import { encodeHeader, isTopic, parseTopic, sendNtfy } from "../../src/notify/ntfy.ts";
 
 describe("ntfy", () => {
   it("encodes non-ASCII titles and drops line breaks", () => {
@@ -12,6 +12,14 @@ describe("ntfy", () => {
     expect(isTopic("my_topic-1")).toBe(true);
     expect(isTopic("../other")).toBe(false);
     expect(isTopic("")).toBe(false);
+  });
+
+  it("reads the topic of a setting, a pasted address cut back to its name", () => {
+    expect(parseTopic("my_topic")).toBe("my_topic");
+    expect(parseTopic("https://ntfy.sh/my_topic/")).toBe("my_topic");
+    expect(parseTopic("ntfy.sh/my_topic")).toBe("my_topic");
+    expect(parseTopic("https://example.com/my_topic")).toBeNull();
+    expect(parseTopic("ntfy.sh/")).toBeNull();
   });
 
   it("posts the message to the topic", async () => {
