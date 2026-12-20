@@ -14340,14 +14340,11 @@ import { readFileSync } from "node:fs";
 function asset(name) {
   return readFileSync(new URL(`./assets/${name}`, import.meta.url), "utf8");
 }
-function svgAsset(name) {
-  return asset(name).replace(/<!--[\s\S]*?-->/g, "").trim();
-}
 
 // src/formats/icons.ts
-var APPLE_ICON = svgAsset("apple.svg");
-var GOOGLE_ICON = svgAsset("google.svg");
-var COPY_ICON = svgAsset("copy.svg");
+var APPLE_ICON = asset("apple.svg").trim();
+var GOOGLE_ICON = asset("google.svg").trim();
+var COPY_ICON = asset("copy.svg").trim();
 
 // src/formats/html.ts
 var SHELL = asset("page.html");

@@ -7,10 +7,3 @@ import { readFileSync } from "node:fs";
 export function asset(name: string): string {
   return readFileSync(new URL(`./assets/${name}`, import.meta.url), "utf8");
 }
-
-/** An SVG asset as inline markup: its comments (the attribution) stay in the file. */
-export function svgAsset(name: string): string {
-  return asset(name)
-    .replace(/<!--[\s\S]*?-->/g, "")
-    .trim();
-}

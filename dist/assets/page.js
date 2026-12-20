@@ -11,9 +11,10 @@ for (const button of document.querySelectorAll(".copy")) {
   });
 }
 
-// The page switcher opens the chosen page; without it the <noscript> links do.
+// The page switcher opens the chosen page, only ever one of this site's; without it the <noscript> links do.
 for (const select of document.querySelectorAll(".pages select")) {
   select.addEventListener("change", () => {
-    location.href = select.value;
+    const page = new URL(select.value, location.href);
+    if (page.origin === location.origin) location.assign(page.href);
   });
 }
