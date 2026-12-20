@@ -7374,507 +7374,9 @@ var require_dist = __commonJS({
 // src/cli.ts
 import { parseArgs } from "node:util";
 
-// src/util.ts
-function fold(text2) {
-  return text2.normalize("NFD").replace(new RegExp("\\p{M}", "gu"), "").toLowerCase();
-}
-function isRecord(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-// src/annotations.ts
-var ANNOTATIONS_MAX_AGE_MS = 24 * 3600 * 1e3;
-function labelIn(label, language, fallback) {
-  if (typeof label === "string") return label;
-  return label[language] ?? label[fallback] ?? Object.values(label)[0] ?? "";
-}
-
-// src/http.ts
-var SourceError = class extends Error {
-  constructor(message) {
-    super(message);
-    this.name = "SourceError";
-  }
-};
-var defaultFetch = (url, init) => fetch(url, init);
-var DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0 Safari/537.36";
-var Client = class {
-  fetchFn;
-  sleep;
-  now;
-  minGapMs;
-  timeoutMs;
-  userAgent;
-  last = /* @__PURE__ */ new Map();
-  constructor(options = {}) {
-    this.fetchFn = options.fetch ?? defaultFetch;
-    this.sleep = options.sleep ?? sleep;
-    this.now = options.now ?? Date.now;
-    this.minGapMs = options.minGapMs ?? 2e3;
-    this.timeoutMs = options.timeoutMs ?? 2e4;
-    this.userAgent = options.userAgent ?? DEFAULT_USER_AGENT;
-  }
-  /** The body of a 2xx answer as text. `what` names the request in errors. */
-  async text(url, what, form, extraHeaders = {}) {
-    const headers = {
-      "User-Agent": this.userAgent,
-      "Accept-Language": "hu",
-      ...extraHeaders
-    };
-    const init = { headers };
-    if (form) {
-      init.method = "POST";
-      headers["Content-Type"] = "application/x-www-form-urlencoded";
-      headers["X-Requested-With"] = "XMLHttpRequest";
-      init.body = new URLSearchParams(form).toString();
-    }
-    let response;
-    try {
-      response = await this.send(url, init).catch((e) => {
-        if (e instanceof Error && e.name === "TimeoutError") throw e;
-        return this.send(url, init);
-      });
-    } catch (e) {
-      throw new SourceError(`${what}: ${e instanceof Error ? e.name : "request failed"}`);
-    }
-    if (!response.ok) throw new SourceError(`${what}: HTTP ${response.status}`);
-    return await response.text();
-  }
-  /** One request, after the gap its host is due. */
-  async send(url, init) {
-    const host = new URL(url).host;
-    const wait = (this.last.get(host) ?? Number.NEGATIVE_INFINITY) + this.minGapMs - this.now();
-    if (wait > 0) await this.sleep(wait);
-    try {
-      return await this.fetchFn(url, { ...init, signal: AbortSignal.timeout(this.timeoutMs) });
-    } finally {
-      this.last.set(host, this.now());
-    }
-  }
-};
-
-// src/geocode.ts
-var GOOGLE_URL = "https://places.googleapis.com/v1/places:searchText";
-var NOMINATIM_URL = "https://nominatim.openstreetmap.org/search";
-var NOMINATIM_AGENT = "fixtical (venue addresses, cached; https://github.com/lmipsum/fixtical)";
-var NOMINATIM_GAP_MS = 1100;
-var RETRY_AFTER_MS = 30 * 86400 * 1e3;
-var MAX_LOOKUPS = 20;
-var GENERIC_WORDS = /* @__PURE__ */ new Set(["uj", "labdarugo", "fc"]);
-function queries(venue, home) {
-  const words = venue.split(/\s+/).filter((w) => w && !GENERIC_WORDS.has(fold(w)));
-  const club = home.split(/\s+/).filter((w) => w && !GENERIC_WORDS.has(fold(w))).map(fold);
-  const list2 = [venue];
-  if (words.length >= 2) list2.push(words.join(" "));
-  const prefix = words.slice(0, club.length).map(fold);
-  if (club.length && prefix.join(" ") === club.join(" ") && words.length - club.length >= 2) {
-    list2.push(words.slice(club.length).join(" "));
-  }
-  return [...new Set(list2)];
-}
-function coordinate(value) {
-  const n = Number(value);
-  return Number.isFinite(n) ? n.toFixed(6) : null;
-}
-var Geocoder = class {
-  googleKey;
-  fetchFn;
-  sleep;
-  nominatimUsed = false;
-  constructor(options = {}) {
-    this.googleKey = options.googleKey || null;
-    this.fetchFn = options.fetch ?? defaultFetch;
-    this.sleep = options.sleep ?? sleep;
-  }
-  stands(entry, now) {
-    if (!entry) return false;
-    const recent = (at) => !!at && now.getTime() - Date.parse(at) < RETRY_AFTER_MS;
-    if (this.googleKey && entry.place?.source !== "google" && !recent(entry.googleMissedAt)) return false;
-    return entry.place !== null || recent(entry.missedAt);
-  }
-  /** The cache with the venues of `stadiums` ([venue, home team]) looked up where needed. */
-  async lookup(stadiums, cache, now) {
-    const next = { ...cache };
-    let asked = 0;
-    for (const [venue, home] of stadiums) {
-      if (!venue || this.stands(next[venue], now) || asked >= MAX_LOOKUPS) continue;
-      asked += 1;
-      const previous = next[venue];
-      let place = null;
-      let googleMissed = false;
-      if (this.googleKey) {
-        place = await this.google(venue);
-        googleMissed = !place;
-      }
-      if (!place && previous?.place) {
-        next[venue] = { ...previous, googleMissedAt: now.toISOString() };
-        continue;
-      }
-      if (!place) {
-        for (const [i, query] of queries(venue, home).entries()) {
-          place = await this.nominatim(query, i > 0);
-          if (place) break;
-        }
-      }
-      next[venue] = place ? { place, ...googleMissed ? { googleMissedAt: now.toISOString() } : {} } : {
-        place: null,
-        missedAt: now.toISOString(),
-        ...googleMissed ? { googleMissedAt: now.toISOString() } : {}
-      };
-    }
-    return next;
-  }
-  async json(url, init) {
-    try {
-      const response = await this.fetchFn(url, { ...init, signal: AbortSignal.timeout(15e3) });
-      return response.ok ? await response.json() : null;
-    } catch {
-      return null;
-    }
-  }
-  async google(venue) {
-    const data = await this.json(GOOGLE_URL, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Goog-Api-Key": this.googleKey ?? "",
-        "X-Goog-FieldMask": "places.addressComponents,places.location"
-      },
-      body: JSON.stringify({ textQuery: venue, languageCode: "hu", regionCode: "HU", pageSize: 1 })
-    });
-    const first = data?.places?.[0];
-    const parts2 = Array.isArray(first?.addressComponents) ? first.addressComponents : [];
-    const part = (type, key = "longText") => parts2.find((p) => p?.types?.includes(type))?.[key] ?? "";
-    const town = part("locality") || part("postal_town");
-    const lat = coordinate(first?.location?.latitude);
-    const lon = coordinate(first?.location?.longitude);
-    if (!town || part("country", "shortText") !== "HU" || !lat || !lon) return null;
-    return {
-      street: [part("route"), part("street_number")].filter(Boolean).join(" "),
-      town: [part("postal_code"), town].filter(Boolean).join(" "),
-      lat,
-      lon,
-      source: "google"
-    };
-  }
-  async nominatim(query, sportsOnly) {
-    if (this.nominatimUsed) await this.sleep(NOMINATIM_GAP_MS);
-    this.nominatimUsed = true;
-    const params = new URLSearchParams({
-      format: "jsonv2",
-      addressdetails: "1",
-      limit: "1",
-      countrycodes: "hu",
-      q: query
-    });
-    const data = await this.json(`${NOMINATIM_URL}?${params}`, {
-      headers: { "User-Agent": NOMINATIM_AGENT, Accept: "application/json", "Accept-Language": "hu" }
-    });
-    const first = Array.isArray(data) ? data[0] : void 0;
-    if (!first || sportsOnly && first.category !== "leisure") return null;
-    const a = first.address ?? {};
-    const town = a.city || a.town || a.village || a.municipality || "";
-    const lat = coordinate(first.lat);
-    const lon = coordinate(first.lon);
-    if (!town || !lat || !lon) return null;
-    return {
-      street: [a.road, a.house_number].filter(Boolean).join(" "),
-      town: [a.postcode, town].filter(Boolean).join(" "),
-      lat,
-      lon,
-      source: "osm"
-    };
-  }
-};
-function placeAddress(place) {
-  return [place.street, place.town].filter(Boolean).join(", ");
-}
-function foundPlaces(cache) {
-  const map = /* @__PURE__ */ new Map();
-  for (const [venue, entry] of Object.entries(cache)) if (entry?.place) map.set(venue, entry.place);
-  return map;
-}
-
-// src/time.ts
-var TIMEZONE = "Europe/Budapest";
-var DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
-var TIME_RE = /^(\d{2}):(\d{2})$/;
-function parts(re, text2, what) {
-  const m = re.exec(text2);
-  if (!m) throw new Error(`invalid ${what}: ${text2}`);
-  return m.slice(1).map(Number);
-}
-function offsetMs(ts, timeZone) {
-  const fields = new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    hourCycle: "h23",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit"
-  }).formatToParts(new Date(ts));
-  const get = (type) => Number(fields.find((f) => f.type === type)?.value);
-  const local = Date.UTC(
-    get("year"),
-    get("month") - 1,
-    get("day"),
-    get("hour"),
-    get("minute"),
-    get("second")
-  );
-  return local - ts;
-}
-function zonedToUtc(date, time, timeZone) {
-  const [y = 0, mo = 1, d = 1] = parts(DATE_RE, date, "date");
-  const [h = 0, mi = 0] = parts(TIME_RE, time, "time");
-  const wall = Date.UTC(y, mo - 1, d, h, mi);
-  const first = wall - offsetMs(wall, timeZone);
-  return new Date(wall - offsetMs(first, timeZone));
-}
-function addDays(date, days) {
-  const [y = 0, mo = 1, d = 1] = parts(DATE_RE, date, "date");
-  return new Date(Date.UTC(y, mo - 1, d + days)).toISOString().slice(0, 10);
-}
-function localDate(at, timeZone) {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit"
-  }).format(at);
-}
-function localTime(at, timeZone) {
-  return new Intl.DateTimeFormat("en-GB", {
-    timeZone,
-    hourCycle: "h23",
-    hour: "2-digit",
-    minute: "2-digit"
-  }).format(at);
-}
-
-// src/model.ts
-function kickoff(f, timezone) {
-  return f.time ? zonedToUtc(f.date, f.time, timezone) : null;
-}
-function byKickoff(a, b) {
-  return a.date.localeCompare(b.date) || (a.time ?? "").localeCompare(b.time ?? "") || a.id.localeCompare(b.id);
-}
-
-// src/team-names.ts
-var SEPARATORS = /([\s\-–]+)/;
-var VOWEL = /[AEIOUÁÉÍÓÖŐÚÜŰ]/;
-function teamName(name) {
-  if (name !== name.toUpperCase() || new RegExp("^\\p{Lu}{1,4}$", "u").test(name)) return name;
-  return name.split(SEPARATORS).map(
-    (part) => SEPARATORS.test(part) || part.length <= 3 || !VOWEL.test(part) ? part : part.charAt(0) + part.slice(1).toLowerCase()
-  ).join("");
-}
-function ownTeam(fixtures) {
-  const counts = /* @__PURE__ */ new Map();
-  for (const f of fixtures) {
-    for (const name of /* @__PURE__ */ new Set([f.home, f.away])) counts.set(name, (counts.get(name) ?? 0) + 1);
-  }
-  let best = null;
-  let most = 0;
-  for (const [name, count] of counts) {
-    if (count > most) {
-      best = name;
-      most = count;
-    }
-  }
-  return best;
-}
-
-// src/texts.ts
-var LANGUAGES = ["hu", "en"];
-var LANGUAGE = "hu";
-var FEED = {
-  hu: {
-    stale: (date) => `A napt\xE1r nem friss\xFClt ${date} \xF3ta`,
-    matchPage: (url) => `Adatlap: ${url}`
-  },
-  en: {
-    stale: (date) => `The calendar has not been updated since ${date}`,
-    matchPage: (url) => `Match page: ${url}`
-  }
-};
-var PAGE = {
-  hu: {
-    title: "Meccsnapt\xE1rak",
-    intro: "Iratkozz fel egy napt\xE1rra az ikonjaival, vagy koppints a c\xEDm\xE9re a m\xE1sol\xE1s\xE1hoz: a meccsek \xE9s a v\xE1ltoz\xE1sok magukt\xF3l friss\xFClnek a napt\xE1radban.",
-    apple: "Feliratkoz\xE1s \u2013 iPhone / Mac",
-    google: "Feliratkoz\xE1s \u2013 Google Napt\xE1r",
-    copy: "C\xEDm m\xE1sol\xE1sa",
-    copied: "M\xE1solva \u2713",
-    page: "Oldal",
-    file: "Napt\xE1rf\xE1jl",
-    sections: {
-      mlsz: "Labdar\xFAg\xE1s \u2013 MLSZ adatbank",
-      "mlsz-futsal": "Futsal \u2013 MLSZ adatbank",
-      mvlsz: "V\xEDzilabda \u2013 MVLSZ adatbank",
-      mrsz: "R\xF6plabda \u2013 MRSZ"
-    }
-  },
-  en: {
-    title: "Match calendars",
-    intro: "Subscribe to a calendar with its icons, or tap its address to copy it: the matches and their changes reach your calendar by themselves.",
-    apple: "Subscribe \u2013 iPhone / Mac",
-    google: "Subscribe \u2013 Google Calendar",
-    copy: "Copy the address",
-    copied: "Copied \u2713",
-    page: "Page",
-    file: "Calendar file",
-    sections: {
-      mlsz: "Football \u2013 MLSZ data bank",
-      "mlsz-futsal": "Futsal \u2013 MLSZ data bank",
-      mvlsz: "Water polo \u2013 MVLSZ data bank",
-      mrsz: "Volleyball \u2013 MRSZ"
-    }
-  }
-};
-
-// src/formats/ics.ts
-var MATCH_LENGTH_MS = 2 * 3600 * 1e3;
-function escapeText(text2) {
-  return text2.replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\r?\n/g, "\\n");
-}
-function param(text2) {
-  return `"${text2.replace(/"/g, "'")}"`;
-}
-function foldLine(line) {
-  const out = [];
-  let current = "";
-  let limit = 75;
-  for (const ch of line) {
-    if (Buffer.byteLength(current + ch, "utf8") > limit) {
-      out.push(current);
-      current = ch;
-      limit = 74;
-    } else {
-      current += ch;
-    }
-  }
-  out.push(current);
-  return out.join("\r\n ");
-}
-function utcStamp(at) {
-  return at.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
-}
-function dateValue(date) {
-  return date.replace(/-/g, "");
-}
-function locationLines(venue, place) {
-  if (!venue) return [];
-  if (!place) return [`LOCATION:${escapeText(venue)}`];
-  const address = placeAddress(place);
-  const full = `${venue}, ${address}`;
-  return [
-    `LOCATION:${escapeText(full)}`,
-    `GEO:${place.lat};${place.lon}`,
-    `X-APPLE-STRUCTURED-LOCATION;VALUE=URI;X-ADDRESS=${param(address)};X-APPLE-RADIUS=150;X-TITLE=${param(full)}:geo:${place.lat},${place.lon}`
-  ];
-}
-function summary(f) {
-  const score = f.result ? /^(\d+)\s*-\s*(\d+)$/.exec(f.result.trim()) : null;
-  const between = score ? ` ${score[1]}:${score[2]} ` : f.result ? ` ${f.result.trim()} ` : " \u2013 ";
-  const match = `${teamName(f.home)}${between}${teamName(f.away)}`;
-  return f.competition ? `${match} | ${f.competition}` : match;
-}
-function eventLinks(f, note, start, now, timezone, language = LANGUAGE) {
-  const lines = note?.lines ?? [];
-  const before = start ? now < start : localDate(now, timezone) <= f.date;
-  if (before && note?.url) {
-    const label = note.label ? labelIn(note.label, language, LANGUAGE) : "";
-    return { url: note.url, lines: [...lines, label ? `${label}: ${note.url}` : note.url] };
-  }
-  return { url: f.url, lines: f.url ? [...lines, FEED[language].matchPage(f.url)] : lines };
-}
-function event(f, meta, now, extras) {
-  const note = extras.annotations?.get(f.date);
-  const start = kickoff(f, meta.timezone);
-  const when = start ? [`DTSTART:${utcStamp(start)}`, `DTEND:${utcStamp(new Date(start.getTime() + MATCH_LENGTH_MS))}`] : (
-    // The day is set, the time is not yet: an all-day event until it is.
-    [`DTSTART;VALUE=DATE:${dateValue(f.date)}`, `DTEND;VALUE=DATE:${dateValue(addDays(f.date, 1))}`]
-  );
-  const { url, lines } = eventLinks(f, note, start, now, meta.timezone, meta.language);
-  return [
-    "BEGIN:VEVENT",
-    `UID:${f.source}-${f.id}@fixtical`,
-    `DTSTAMP:${utcStamp(now)}`,
-    ...when,
-    `SUMMARY:${escapeText(summary(f))}`,
-    ...locationLines(f.venue, extras.places?.get(f.venue)),
-    ...lines.length ? [`DESCRIPTION:${escapeText(lines.join("\n"))}`] : [],
-    ...url ? [`URL:${url}`] : [],
-    "END:VEVENT"
-  ];
-}
-function staleEvent(meta, since, now) {
-  const today = localDate(now, meta.timezone);
-  return [
-    "BEGIN:VEVENT",
-    "UID:stale@fixtical",
-    `DTSTAMP:${utcStamp(now)}`,
-    `DTSTART;VALUE=DATE:${dateValue(today)}`,
-    `DTEND;VALUE=DATE:${dateValue(addDays(today, 1))}`,
-    `SUMMARY:${escapeText(FEED[meta.language ?? LANGUAGE].stale(localDate(new Date(since), meta.timezone)))}`,
-    "END:VEVENT"
-  ];
-}
-function buildIcs(meta, fixtures, now, extras = {}) {
-  const lines = [
-    "BEGIN:VCALENDAR",
-    "VERSION:2.0",
-    "PRODID:-//fixtical//fixtical//EN",
-    "CALSCALE:GREGORIAN",
-    "METHOD:PUBLISH",
-    `X-WR-CALNAME:${escapeText(meta.name)}`,
-    `X-WR-TIMEZONE:${meta.timezone}`,
-    "REFRESH-INTERVAL;VALUE=DURATION:PT1H",
-    "X-PUBLISHED-TTL:PT1H",
-    ...meta.color ? [`X-APPLE-CALENDAR-COLOR:${meta.color}`] : [],
-    ...meta.staleSince ? staleEvent(meta, meta.staleSince, now) : [],
-    ...fixtures.flatMap((f) => event(f, meta, now, extras)),
-    "END:VCALENDAR"
-  ];
-  return `${lines.map(foldLine).join("\r\n")}\r
-`;
-}
-
-// src/formats/json.ts
-var JSON_SCHEMA = 1;
-function buildJson(slug, name, timezone, team, fixtures, now, places = /* @__PURE__ */ new Map()) {
-  return {
-    schema: JSON_SCHEMA,
-    slug,
-    name,
-    timezone,
-    generated_at: now.toISOString(),
-    fixtures: fixtures.map((f) => {
-      const place = places.get(f.venue);
-      return {
-        source: f.source,
-        id: f.id,
-        date: f.date,
-        time: f.time,
-        start: kickoff(f, timezone)?.toISOString() ?? null,
-        home: teamName(f.home),
-        away: teamName(f.away),
-        at_home: team === f.home ? true : team === f.away ? false : null,
-        venue: f.venue,
-        location: place ? { address: placeAddress(place), lat: place.lat, lon: place.lon } : null,
-        competition: f.competition,
-        result: f.result,
-        url: f.url
-      };
-    })
-  };
-}
+// src/config.ts
+var import_yaml = __toESM(require_dist(), 1);
+import { readFile } from "node:fs/promises";
 
 // node_modules/domutils/dist/index.js
 var dist_exports2 = {};
@@ -9103,7 +8605,7 @@ function escapeAttribute(data) {
   return escapeWithRegex(attributeEscapeRegex, data);
 }
 var textEscapeRegex = /[&<>\u{A0}]/gu;
-function escapeText2(data) {
+function escapeText(data) {
   return escapeWithRegex(textEscapeRegex, data);
 }
 
@@ -9271,7 +8773,7 @@ function renderNode(node, options, xmlMode) {
 function renderText(element, options, xmlMode) {
   const data = element.data || "";
   if ((options.encodeEntities ?? options.decodeEntities) !== false && !(!xmlMode && element.parent && unencodedElements.has(element.parent.name))) {
-    return (xmlMode || options.encodeEntities !== "utf8" ? encodeXML : escapeText2)(data);
+    return (xmlMode || options.encodeEntities !== "utf8" ? encodeXML : escapeText)(data);
   }
   return data;
 }
@@ -9937,6 +9439,150 @@ function prepend(element, previous) {
   previous.prev = element.prev;
   previous.next = element;
   element.prev = previous;
+}
+
+// src/util.ts
+function fold(text2) {
+  return text2.normalize("NFD").replace(new RegExp("\\p{M}", "gu"), "").toLowerCase();
+}
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+var SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+var COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+// src/http.ts
+var SourceError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "SourceError";
+  }
+};
+var defaultFetch = (url, init) => fetch(url, init);
+var DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0 Safari/537.36";
+var Client = class {
+  fetchFn;
+  sleep;
+  now;
+  minGapMs;
+  timeoutMs;
+  userAgent;
+  last = /* @__PURE__ */ new Map();
+  constructor(options = {}) {
+    this.fetchFn = options.fetch ?? defaultFetch;
+    this.sleep = options.sleep ?? sleep;
+    this.now = options.now ?? Date.now;
+    this.minGapMs = options.minGapMs ?? 2e3;
+    this.timeoutMs = options.timeoutMs ?? 2e4;
+    this.userAgent = options.userAgent ?? DEFAULT_USER_AGENT;
+  }
+  /** The body of a 2xx answer as text. `what` names the request in errors. */
+  async text(url, what, form, extraHeaders = {}) {
+    const headers = {
+      "User-Agent": this.userAgent,
+      "Accept-Language": "hu",
+      ...extraHeaders
+    };
+    const init = { headers };
+    if (form) {
+      init.method = "POST";
+      headers["Content-Type"] = "application/x-www-form-urlencoded";
+      headers["X-Requested-With"] = "XMLHttpRequest";
+      init.body = new URLSearchParams(form).toString();
+    }
+    let response;
+    try {
+      response = await this.send(url, init).catch((e) => {
+        if (e instanceof Error && e.name === "TimeoutError") throw e;
+        return this.send(url, init);
+      });
+    } catch (e) {
+      throw new SourceError(`${what}: ${e instanceof Error ? e.name : "request failed"}`);
+    }
+    if (!response.ok) throw new SourceError(`${what}: HTTP ${response.status}`);
+    return await response.text();
+  }
+  /** One request, after the gap its host is due. */
+  async send(url, init) {
+    const host = new URL(url).host;
+    const wait = (this.last.get(host) ?? Number.NEGATIVE_INFINITY) + this.minGapMs - this.now();
+    if (wait > 0) await this.sleep(wait);
+    try {
+      return await this.fetchFn(url, { ...init, signal: AbortSignal.timeout(this.timeoutMs) });
+    } finally {
+      this.last.set(host, this.now());
+    }
+  }
+};
+
+// src/time.ts
+var TIMEZONE = "Europe/Budapest";
+var DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+var TIME_RE = /^(\d{2}):(\d{2})$/;
+function parts(re, text2, what) {
+  const m = re.exec(text2);
+  if (!m) throw new Error(`invalid ${what}: ${text2}`);
+  return m.slice(1).map(Number);
+}
+function offsetMs(ts, timeZone) {
+  const fields = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    hourCycle: "h23",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit"
+  }).formatToParts(new Date(ts));
+  const get = (type) => Number(fields.find((f) => f.type === type)?.value);
+  const local = Date.UTC(
+    get("year"),
+    get("month") - 1,
+    get("day"),
+    get("hour"),
+    get("minute"),
+    get("second")
+  );
+  return local - ts;
+}
+function zonedToUtc(date, time, timeZone) {
+  const [y = 0, mo = 1, d = 1] = parts(DATE_RE, date, "date");
+  const [h = 0, mi = 0] = parts(TIME_RE, time, "time");
+  const wall = Date.UTC(y, mo - 1, d, h, mi);
+  const first = wall - offsetMs(wall, timeZone);
+  return new Date(wall - offsetMs(first, timeZone));
+}
+function addDays(date, days) {
+  const [y = 0, mo = 1, d = 1] = parts(DATE_RE, date, "date");
+  return new Date(Date.UTC(y, mo - 1, d + days)).toISOString().slice(0, 10);
+}
+function localDate(at, timeZone) {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).format(at);
+}
+function localTime(at, timeZone) {
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone,
+    hourCycle: "h23",
+    hour: "2-digit",
+    minute: "2-digit"
+  }).format(at);
+}
+
+// src/model.ts
+function kickoff(f, timezone) {
+  return f.time ? zonedToUtc(f.date, f.time, timezone) : null;
+}
+function byKickoff(a, b) {
+  return a.date.localeCompare(b.date) || (a.time ?? "").localeCompare(b.time ?? "") || a.id.localeCompare(b.id);
 }
 
 // node_modules/boolbase/dist/index.js
@@ -13831,6 +13477,31 @@ var mlsz = {
   }
 };
 
+// src/team-names.ts
+var SEPARATORS = /([\s\-–]+)/;
+var VOWEL = /[AEIOUÁÉÍÓÖŐÚÜŰ]/;
+function teamName(name) {
+  if (name !== name.toUpperCase() || new RegExp("^\\p{Lu}{1,4}$", "u").test(name)) return name;
+  return name.split(SEPARATORS).map(
+    (part) => SEPARATORS.test(part) || part.length <= 3 || !VOWEL.test(part) ? part : part.charAt(0) + part.slice(1).toLowerCase()
+  ).join("");
+}
+function ownTeam(fixtures) {
+  const counts = /* @__PURE__ */ new Map();
+  for (const f of fixtures) {
+    for (const name of /* @__PURE__ */ new Set([f.home, f.away])) counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  let best = null;
+  let most = 0;
+  for (const [name, count] of counts) {
+    if (count > most) {
+      best = name;
+      most = count;
+    }
+  }
+  return best;
+}
+
 // src/sources/mrsz.ts
 var SITE2 = "https://hvf-web.dataproject.com";
 var GENDER_WORDS = { men: "F\xE9rfi", women: "N\u0151i" };
@@ -13912,13 +13583,15 @@ var mrsz = {
 };
 
 // src/sources/mvlsz.ts
+var NAME = "mvlsz";
+var KEY_ENV = "FIXTICAL_MVLSZ_KEY";
 var API = "https://ivr.waterpolo.hu/api/public";
 var SITE3 = "https://www.waterpolo.hu";
 var ZONE = "Europe/Budapest";
 var GENDERS = { men: "male", women: "female" };
 async function api(ctx, path, what) {
-  const key = ctx.keys?.mvlsz;
-  if (!key) throw new SourceError("FIXTICAL_MVLSZ_KEY is not set");
+  const key = ctx.keys?.[NAME];
+  if (!key) throw new SourceError(`${KEY_ENV} is not set`);
   const body = await page(ctx, `${API}/${path}`, what, void 0, { "X-AUTH-API-KEY": key });
   try {
     return JSON.parse(body);
@@ -13975,16 +13648,17 @@ function list(data, what) {
 }
 async function games(ctx, competition) {
   const all2 = [];
-  for (let page3 = 1; page3 <= 20; page3++) {
-    const path = `games?filter[competition_id]=${competition}&include=facility&per_page=500&page=${page3}`;
+  for (let pageNumber = 1; pageNumber <= 20; pageNumber++) {
+    const path = `games?filter[competition_id]=${competition}&include=facility&per_page=500&page=${pageNumber}`;
     const data = await api(ctx, path, "games");
     all2.push(...list(data, "games"));
-    if (page3 >= Number(data?.last_page ?? 1)) break;
+    if (pageNumber >= Number(data?.last_page ?? 1)) break;
   }
   return all2;
 }
 var mvlsz = {
-  name: "mvlsz",
+  name: NAME,
+  keyEnv: KEY_ENV,
   validate(cal) {
     const problems = [];
     if (cal.club === null) problems.push("club: required for this source");
@@ -14023,91 +13697,61 @@ var SOURCES = /* @__PURE__ */ new Map([
   [mvlsz.name, mvlsz],
   [mrsz.name, mrsz]
 ]);
+function sourceKeys(env) {
+  const keys = {};
+  for (const source of SOURCES.values()) if (source.keyEnv) keys[source.name] = env[source.keyEnv]?.trim();
+  return keys;
+}
 
-// src/build.ts
-var STALE_AFTER_MS = 2 * 86400 * 1e3;
-var FETCH_EVERY_MS = (6 * 60 - 15) * 60 * 1e3;
-async function fetchCalendar(cal, previous, ctx) {
-  const source = SOURCES.get(cal.source);
-  if (!source) throw new SourceError(`unknown source "${cal.source}"`);
-  const resolved = await source.resolve(cal, previous?.resolved ?? null, ctx);
-  const fixtures = await source.fixtures(resolved, ctx);
-  if (!fixtures.length) throw new SourceError("no fixtures found");
-  return { resolved, fixtures };
-}
-async function refresh(cal, previous, ctx, now) {
-  const entry = previous ?? { resolved: null, fixtures: [], updatedAt: null, failingSince: null };
-  try {
-    const { resolved, fixtures } = await fetchCalendar(cal, previous, ctx);
-    const changed = JSON.stringify(previous?.fixtures) !== JSON.stringify(fixtures);
-    return {
-      entry: {
-        resolved,
-        fixtures,
-        updatedAt: changed || !previous?.updatedAt ? now.toISOString() : previous.updatedAt,
-        failingSince: null
-      },
-      error: null
-    };
-  } catch (e) {
-    const error = e instanceof SourceError ? e.message : `internal error: ${e instanceof Error ? e.message : String(e)}`;
-    return { entry: { ...entry, failingSince: entry.failingSince ?? now.toISOString() }, error };
+// src/texts.ts
+var LANGUAGES = ["hu", "en"];
+var LANGUAGE = "hu";
+var FEED = {
+  hu: {
+    stale: (date) => `A napt\xE1r nem friss\xFClt ${date} \xF3ta`,
+    matchPage: (url) => `Adatlap: ${url}`
+  },
+  en: {
+    stale: (date) => `The calendar has not been updated since ${date}`,
+    matchPage: (url) => `Match page: ${url}`
   }
-}
-async function build(config, state, client, now, options = {}) {
-  const ctx = { client, pages: /* @__PURE__ */ new Map(), keys: options.keys };
-  const fetch3 = options.fetch ?? true;
-  const refreshed = [];
-  for (const cal of config.calendars) {
-    const previous = state.calendars[cal.slug];
-    const read = fetch3 || !previous;
-    const update = read ? await refresh(cal, previous, ctx, now) : { entry: previous, error: null };
-    refreshed.push({ cal, previous, fetched: read, ...update });
+};
+var PAGE = {
+  hu: {
+    title: "Meccsnapt\xE1rak",
+    intro: "Iratkozz fel egy napt\xE1rra az ikonjaival, vagy koppints a c\xEDm\xE9re a m\xE1sol\xE1s\xE1hoz: a meccsek \xE9s a v\xE1ltoz\xE1sok magukt\xF3l friss\xFClnek a napt\xE1radban.",
+    apple: "Feliratkoz\xE1s \u2013 iPhone / Mac",
+    google: "Feliratkoz\xE1s \u2013 Google Napt\xE1r",
+    copy: "C\xEDm m\xE1sol\xE1sa",
+    copied: "M\xE1solva \u2713",
+    page: "Oldal",
+    file: "Napt\xE1rf\xE1jl",
+    sections: {
+      mlsz: "Labdar\xFAg\xE1s \u2013 MLSZ adatbank",
+      "mlsz-futsal": "Futsal \u2013 MLSZ adatbank",
+      mvlsz: "V\xEDzilabda \u2013 MVLSZ adatbank",
+      mrsz: "R\xF6plabda \u2013 MRSZ"
+    }
+  },
+  en: {
+    title: "Match calendars",
+    intro: "Subscribe to a calendar with its icons, or tap its address to copy it: the matches and their changes reach your calendar by themselves.",
+    apple: "Subscribe \u2013 iPhone / Mac",
+    google: "Subscribe \u2013 Google Calendar",
+    copy: "Copy the address",
+    copied: "Copied \u2713",
+    page: "Page",
+    file: "Calendar file",
+    sections: {
+      mlsz: "Football \u2013 MLSZ data bank",
+      "mlsz-futsal": "Futsal \u2013 MLSZ data bank",
+      mvlsz: "Water polo \u2013 MVLSZ data bank",
+      mrsz: "Volleyball \u2013 MRSZ"
+    }
   }
-  const stadiums = /* @__PURE__ */ new Map();
-  for (const { entry } of refreshed)
-    for (const f of entry.fixtures) if (f.venue) stadiums.set(f.venue, f.home);
-  const placeCache = options.geocoder ? await options.geocoder.lookup([...stadiums], state.places, now) : state.places;
-  const places = foundPlaces(placeCache);
-  const fetchedAt = fetch3 ? now.toISOString() : state.fetchedAt;
-  const next = { schema: 1, calendars: {}, places: placeCache, ...fetchedAt ? { fetchedAt } : {} };
-  const results = [];
-  for (const { cal, previous, fetched, entry, error } of refreshed) {
-    next.calendars[cal.slug] = entry;
-    const team = ownTeam(entry.fixtures);
-    const name = team ? teamName(team) : cal.slug;
-    const failingFor = entry.failingSince ? now.getTime() - Date.parse(entry.failingSince) : 0;
-    const meta = {
-      name,
-      color: cal.color,
-      timezone: TIMEZONE,
-      staleSince: failingFor >= STALE_AFTER_MS ? entry.updatedAt ?? entry.failingSince : null,
-      language: config.pages.find((p) => p.slug === cal.page)?.language
-    };
-    const extras = { annotations: options.annotations?.get(cal.slug) ?? /* @__PURE__ */ new Map(), places };
-    const has = entry.fixtures.length > 0;
-    results.push({
-      slug: cal.slug,
-      name,
-      color: cal.color,
-      source: cal.source,
-      category: cal.category,
-      page: cal.page,
-      error,
-      wasFailing: !!previous?.failingSince,
-      fetched,
-      fixtures: entry.fixtures,
-      updatedAt: entry.updatedAt,
-      ics: has ? buildIcs(meta, entry.fixtures, now, extras) : null,
-      json: has ? buildJson(cal.slug, name, TIMEZONE, team, entry.fixtures, now, places) : null
-    });
-  }
-  return { results, state: next };
-}
+};
 
 // src/config.ts
-var import_yaml = __toESM(require_dist(), 1);
-import { readFile } from "node:fs/promises";
 var CATEGORIES = ["men", "women", "futsal", "women-futsal", "youth"];
 var ConfigError = class extends Error {
   problems;
@@ -14118,8 +13762,6 @@ var ConfigError = class extends Error {
     this.problems = problems;
   }
 };
-var SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
-var COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 var CALENDAR_KEYS = /* @__PURE__ */ new Set([
   "source",
   "slug",
@@ -14320,28 +13962,402 @@ async function readConfig(path) {
   return loadConfig(yaml);
 }
 
+// src/annotations.ts
+var ANNOTATIONS_MAX_AGE_MS = 24 * 3600 * 1e3;
+function labelIn(label, language, fallback) {
+  if (typeof label === "string") return label;
+  return label[language] ?? label[fallback] ?? Object.values(label)[0] ?? "";
+}
+
+// src/geocode.ts
+var GOOGLE_URL = "https://places.googleapis.com/v1/places:searchText";
+var NOMINATIM_URL = "https://nominatim.openstreetmap.org/search";
+var NOMINATIM_AGENT = "fixtical (venue addresses, cached; https://github.com/lmipsum/fixtical)";
+var NOMINATIM_GAP_MS = 1100;
+var RETRY_AFTER_MS = 30 * 86400 * 1e3;
+var MAX_LOOKUPS = 20;
+var GENERIC_WORDS = /* @__PURE__ */ new Set(["uj", "labdarugo", "fc"]);
+function queries(venue, home) {
+  const words = venue.split(/\s+/).filter((w) => w && !GENERIC_WORDS.has(fold(w)));
+  const club = home.split(/\s+/).filter((w) => w && !GENERIC_WORDS.has(fold(w))).map(fold);
+  const list2 = [venue];
+  if (words.length >= 2) list2.push(words.join(" "));
+  const prefix = words.slice(0, club.length).map(fold);
+  if (club.length && prefix.join(" ") === club.join(" ") && words.length - club.length >= 2) {
+    list2.push(words.slice(club.length).join(" "));
+  }
+  return [...new Set(list2)];
+}
+function coordinate(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n.toFixed(6) : null;
+}
+var Geocoder = class {
+  googleKey;
+  fetchFn;
+  sleep;
+  nominatimUsed = false;
+  constructor(options = {}) {
+    this.googleKey = options.googleKey || null;
+    this.fetchFn = options.fetch ?? defaultFetch;
+    this.sleep = options.sleep ?? sleep;
+  }
+  stands(entry, now) {
+    if (!entry) return false;
+    const recent = (at) => !!at && now.getTime() - Date.parse(at) < RETRY_AFTER_MS;
+    if (this.googleKey && entry.place?.source !== "google" && !recent(entry.googleMissedAt)) return false;
+    return entry.place !== null || recent(entry.missedAt);
+  }
+  /** The cache with the venues of `stadiums` ([venue, home team]) looked up where needed. */
+  async lookup(stadiums, cache, now) {
+    const next = { ...cache };
+    let asked = 0;
+    for (const [venue, home] of stadiums) {
+      if (!venue || this.stands(next[venue], now) || asked >= MAX_LOOKUPS) continue;
+      asked += 1;
+      const previous = next[venue];
+      let place = null;
+      let googleMissed = false;
+      if (this.googleKey) {
+        place = await this.google(venue);
+        googleMissed = !place;
+      }
+      if (!place && previous?.place) {
+        next[venue] = { ...previous, googleMissedAt: now.toISOString() };
+        continue;
+      }
+      if (!place) {
+        for (const [i, query] of queries(venue, home).entries()) {
+          place = await this.nominatim(query, i > 0);
+          if (place) break;
+        }
+      }
+      next[venue] = place ? { place, ...googleMissed ? { googleMissedAt: now.toISOString() } : {} } : {
+        place: null,
+        missedAt: now.toISOString(),
+        ...googleMissed ? { googleMissedAt: now.toISOString() } : {}
+      };
+    }
+    return next;
+  }
+  async json(url, init) {
+    try {
+      const response = await this.fetchFn(url, { ...init, signal: AbortSignal.timeout(15e3) });
+      return response.ok ? await response.json() : null;
+    } catch {
+      return null;
+    }
+  }
+  async google(venue) {
+    const data = await this.json(GOOGLE_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Goog-Api-Key": this.googleKey ?? "",
+        "X-Goog-FieldMask": "places.addressComponents,places.location"
+      },
+      body: JSON.stringify({ textQuery: venue, languageCode: "hu", regionCode: "HU", pageSize: 1 })
+    });
+    const first = data?.places?.[0];
+    const parts2 = Array.isArray(first?.addressComponents) ? first.addressComponents : [];
+    const part = (type, key = "longText") => parts2.find((p) => p?.types?.includes(type))?.[key] ?? "";
+    const town = part("locality") || part("postal_town");
+    const lat = coordinate(first?.location?.latitude);
+    const lon = coordinate(first?.location?.longitude);
+    if (!town || part("country", "shortText") !== "HU" || !lat || !lon) return null;
+    return {
+      street: [part("route"), part("street_number")].filter(Boolean).join(" "),
+      town: [part("postal_code"), town].filter(Boolean).join(" "),
+      lat,
+      lon,
+      source: "google"
+    };
+  }
+  async nominatim(query, sportsOnly) {
+    if (this.nominatimUsed) await this.sleep(NOMINATIM_GAP_MS);
+    this.nominatimUsed = true;
+    const params = new URLSearchParams({
+      format: "jsonv2",
+      addressdetails: "1",
+      limit: "1",
+      countrycodes: "hu",
+      q: query
+    });
+    const data = await this.json(`${NOMINATIM_URL}?${params}`, {
+      headers: { "User-Agent": NOMINATIM_AGENT, Accept: "application/json", "Accept-Language": "hu" }
+    });
+    const first = Array.isArray(data) ? data[0] : void 0;
+    if (!first || sportsOnly && first.category !== "leisure") return null;
+    const a = first.address ?? {};
+    const town = a.city || a.town || a.village || a.municipality || "";
+    const lat = coordinate(first.lat);
+    const lon = coordinate(first.lon);
+    if (!town || !lat || !lon) return null;
+    return {
+      street: [a.road, a.house_number].filter(Boolean).join(" "),
+      town: [a.postcode, town].filter(Boolean).join(" "),
+      lat,
+      lon,
+      source: "osm"
+    };
+  }
+};
+function placeAddress(place) {
+  return [place.street, place.town].filter(Boolean).join(", ");
+}
+function foundPlaces(cache) {
+  const map = /* @__PURE__ */ new Map();
+  for (const [venue, entry] of Object.entries(cache)) if (entry?.place) map.set(venue, entry.place);
+  return map;
+}
+
+// src/formats/ics.ts
+var MATCH_LENGTH_MS = 2 * 3600 * 1e3;
+function escapeText2(text2) {
+  return text2.replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\r?\n/g, "\\n");
+}
+function param(text2) {
+  return `"${text2.replace(/"/g, "'")}"`;
+}
+function foldLine(line) {
+  const out = [];
+  let current = "";
+  let limit = 75;
+  for (const ch of line) {
+    if (Buffer.byteLength(current + ch, "utf8") > limit) {
+      out.push(current);
+      current = ch;
+      limit = 74;
+    } else {
+      current += ch;
+    }
+  }
+  out.push(current);
+  return out.join("\r\n ");
+}
+function utcStamp(at) {
+  return at.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
+}
+function dateValue(date) {
+  return date.replace(/-/g, "");
+}
+function locationLines(venue, place) {
+  if (!venue) return [];
+  if (!place) return [`LOCATION:${escapeText2(venue)}`];
+  const address = placeAddress(place);
+  const full = `${venue}, ${address}`;
+  return [
+    `LOCATION:${escapeText2(full)}`,
+    `GEO:${place.lat};${place.lon}`,
+    `X-APPLE-STRUCTURED-LOCATION;VALUE=URI;X-ADDRESS=${param(address)};X-APPLE-RADIUS=150;X-TITLE=${param(full)}:geo:${place.lat},${place.lon}`
+  ];
+}
+function summary(f) {
+  const score = f.result ? /^(\d+)\s*-\s*(\d+)$/.exec(f.result.trim()) : null;
+  const between = score ? ` ${score[1]}:${score[2]} ` : f.result ? ` ${f.result.trim()} ` : " \u2013 ";
+  const match = `${teamName(f.home)}${between}${teamName(f.away)}`;
+  return f.competition ? `${match} | ${f.competition}` : match;
+}
+function eventLinks(f, note, start, now, timezone, language = LANGUAGE) {
+  const lines = note?.lines ?? [];
+  const before = start ? now < start : localDate(now, timezone) <= f.date;
+  if (before && note?.url) {
+    const label = note.label ? labelIn(note.label, language, LANGUAGE) : "";
+    return { url: note.url, lines: [...lines, label ? `${label}: ${note.url}` : note.url] };
+  }
+  return { url: f.url, lines: f.url ? [...lines, FEED[language].matchPage(f.url)] : lines };
+}
+function event(f, meta, now, extras) {
+  const note = extras.annotations?.get(f.date);
+  const start = kickoff(f, meta.timezone);
+  const when = start ? [`DTSTART:${utcStamp(start)}`, `DTEND:${utcStamp(new Date(start.getTime() + MATCH_LENGTH_MS))}`] : (
+    // The day is set, the time is not yet: an all-day event until it is.
+    [`DTSTART;VALUE=DATE:${dateValue(f.date)}`, `DTEND;VALUE=DATE:${dateValue(addDays(f.date, 1))}`]
+  );
+  const { url, lines } = eventLinks(f, note, start, now, meta.timezone, meta.language);
+  return [
+    "BEGIN:VEVENT",
+    `UID:${f.source}-${f.id}@fixtical`,
+    `DTSTAMP:${utcStamp(now)}`,
+    ...when,
+    `SUMMARY:${escapeText2(summary(f))}`,
+    ...locationLines(f.venue, extras.places?.get(f.venue)),
+    ...lines.length ? [`DESCRIPTION:${escapeText2(lines.join("\n"))}`] : [],
+    ...url ? [`URL:${url}`] : [],
+    "END:VEVENT"
+  ];
+}
+function staleEvent(meta, since, now) {
+  const today = localDate(now, meta.timezone);
+  return [
+    "BEGIN:VEVENT",
+    "UID:stale@fixtical",
+    `DTSTAMP:${utcStamp(now)}`,
+    `DTSTART;VALUE=DATE:${dateValue(today)}`,
+    `DTEND;VALUE=DATE:${dateValue(addDays(today, 1))}`,
+    `SUMMARY:${escapeText2(FEED[meta.language ?? LANGUAGE].stale(localDate(new Date(since), meta.timezone)))}`,
+    "END:VEVENT"
+  ];
+}
+function buildIcs(meta, fixtures, now, extras = {}) {
+  const lines = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "PRODID:-//fixtical//fixtical//EN",
+    "CALSCALE:GREGORIAN",
+    "METHOD:PUBLISH",
+    `X-WR-CALNAME:${escapeText2(meta.name)}`,
+    `X-WR-TIMEZONE:${meta.timezone}`,
+    "REFRESH-INTERVAL;VALUE=DURATION:PT1H",
+    "X-PUBLISHED-TTL:PT1H",
+    ...meta.color ? [`X-APPLE-CALENDAR-COLOR:${meta.color}`] : [],
+    ...meta.staleSince ? staleEvent(meta, meta.staleSince, now) : [],
+    ...fixtures.flatMap((f) => event(f, meta, now, extras)),
+    "END:VCALENDAR"
+  ];
+  return `${lines.map(foldLine).join("\r\n")}\r
+`;
+}
+
+// src/formats/json.ts
+var JSON_SCHEMA = 1;
+function buildJson(slug, name, timezone, team, fixtures, now, places = /* @__PURE__ */ new Map()) {
+  return {
+    schema: JSON_SCHEMA,
+    slug,
+    name,
+    timezone,
+    generated_at: now.toISOString(),
+    fixtures: fixtures.map((f) => {
+      const place = places.get(f.venue);
+      return {
+        source: f.source,
+        id: f.id,
+        date: f.date,
+        time: f.time,
+        start: kickoff(f, timezone)?.toISOString() ?? null,
+        home: teamName(f.home),
+        away: teamName(f.away),
+        at_home: team === f.home ? true : team === f.away ? false : null,
+        venue: f.venue,
+        location: place ? { address: placeAddress(place), lat: place.lat, lon: place.lon } : null,
+        competition: f.competition,
+        result: f.result,
+        url: f.url
+      };
+    })
+  };
+}
+
+// src/build.ts
+var STALE_AFTER_MS = 2 * 86400 * 1e3;
+var FETCH_EVERY_MS = (6 * 60 - 15) * 60 * 1e3;
+async function fetchCalendar(cal, previous, ctx) {
+  const source = SOURCES.get(cal.source);
+  if (!source) throw new SourceError(`unknown source "${cal.source}"`);
+  const resolved = await source.resolve(cal, previous?.resolved ?? null, ctx);
+  const fixtures = await source.fixtures(resolved, ctx);
+  if (!fixtures.length) throw new SourceError("no fixtures found");
+  return { resolved, fixtures };
+}
+async function refresh(cal, previous, ctx, now) {
+  const entry = previous ?? { resolved: null, fixtures: [], updatedAt: null, failingSince: null };
+  try {
+    const { resolved, fixtures } = await fetchCalendar(cal, previous, ctx);
+    const changed = JSON.stringify(previous?.fixtures) !== JSON.stringify(fixtures);
+    return {
+      entry: {
+        resolved,
+        fixtures,
+        updatedAt: changed || !previous?.updatedAt ? now.toISOString() : previous.updatedAt,
+        failingSince: null
+      },
+      error: null
+    };
+  } catch (e) {
+    const error = e instanceof SourceError ? e.message : `internal error: ${e instanceof Error ? e.message : String(e)}`;
+    return { entry: { ...entry, failingSince: entry.failingSince ?? now.toISOString() }, error };
+  }
+}
+async function build(config, state, client, now, options = {}) {
+  const ctx = { client, pages: /* @__PURE__ */ new Map(), keys: options.keys };
+  const fetch3 = options.fetch ?? true;
+  const refreshed = [];
+  for (const cal of config.calendars) {
+    const previous = state.calendars[cal.slug];
+    const read = fetch3 || !previous;
+    const update = read ? await refresh(cal, previous, ctx, now) : { entry: previous, error: null };
+    refreshed.push({ cal, previous, fetched: read, ...update });
+  }
+  const stadiums = /* @__PURE__ */ new Map();
+  for (const { entry } of refreshed)
+    for (const f of entry.fixtures) if (f.venue) stadiums.set(f.venue, f.home);
+  const placeCache = options.geocoder ? await options.geocoder.lookup([...stadiums], state.places, now) : state.places;
+  const places = foundPlaces(placeCache);
+  const fetchedAt = fetch3 ? now.toISOString() : state.fetchedAt;
+  const next = { schema: 1, calendars: {}, places: placeCache, ...fetchedAt ? { fetchedAt } : {} };
+  const results = [];
+  for (const { cal, previous, fetched, entry, error } of refreshed) {
+    next.calendars[cal.slug] = entry;
+    const team = ownTeam(entry.fixtures);
+    const name = team ? teamName(team) : cal.slug;
+    const failingFor = entry.failingSince ? now.getTime() - Date.parse(entry.failingSince) : 0;
+    const meta = {
+      name,
+      color: cal.color,
+      timezone: TIMEZONE,
+      staleSince: failingFor >= STALE_AFTER_MS ? entry.updatedAt ?? entry.failingSince : null,
+      language: config.pages.find((p) => p.slug === cal.page)?.language
+    };
+    const extras = { annotations: options.annotations?.get(cal.slug) ?? /* @__PURE__ */ new Map(), places };
+    const has = entry.fixtures.length > 0;
+    results.push({
+      slug: cal.slug,
+      name,
+      color: cal.color,
+      source: cal.source,
+      category: cal.category,
+      page: cal.page,
+      error,
+      wasFailing: !!previous?.failingSince,
+      fetched,
+      fixtures: entry.fixtures,
+      updatedAt: entry.updatedAt,
+      ics: has ? buildIcs(meta, entry.fixtures, now, extras) : null,
+      json: has ? buildJson(cal.slug, name, TIMEZONE, team, entry.fixtures, now, places) : null
+    });
+  }
+  return { results, state: next };
+}
+
 // src/publish/directory.ts
+import { createHash } from "node:crypto";
 import { mkdir, rename, writeFile } from "node:fs/promises";
-import { join as join2 } from "node:path";
+import { dirname, join as join2 } from "node:path";
+
+// src/formats/assets.ts
+import { readFileSync } from "node:fs";
+function asset(name) {
+  return readFileSync(new URL(`./assets/${name}`, import.meta.url), "utf8");
+}
+function svgAsset(name) {
+  return asset(name).replace(/<!--[\s\S]*?-->/g, "").trim();
+}
 
 // src/formats/icons.ts
-function icon(viewBox, path) {
-  return `<svg class="icon" viewBox="${viewBox}" aria-hidden="true" fill="currentColor"><path d="${path}"/></svg>`;
-}
-var APPLE_ICON = icon(
-  "0 0 384 512",
-  "M318.7 268.7c-.2-36.7 16.4-64.4 50-84.8-18.8-26.9-47.2-41.7-84.7-44.6-35.5-2.8-74.3 20.7-88.5 20.7-15 0-49.4-19.7-76.4-19.7C63.3 141.2 4 184.8 4 273.5q0 39.3 14.4 81.2c12.8 36.7 59 126.7 107.2 125.2 25.2-.6 43-17.9 75.8-17.9 31.8 0 48.3 17.9 76.4 17.9 48.6-.7 90.4-82.5 102.6-119.3-65.2-30.7-61.7-90-61.7-91.9zm-56.6-164.2c27.3-32.4 24.8-61.9 24-72.5-24.1 1.4-52 16.4-67.9 34.9-17.5 19.8-27.8 44.3-25.6 71.9 26.1 2 49.9-11.4 69.5-34.3z"
-);
-var GOOGLE_ICON = icon(
-  "0 0 488 512",
-  "M488 261.8C488 403.3 391.1 504 248 504 110.8 504 0 393.2 0 256S110.8 8 248 8c66.8 0 123 24.5 166.3 64.9l-67.5 64.9C258.5 52.6 94.3 116.6 94.3 256c0 86.5 69.1 156.6 153.7 156.6 98.2 0 135-70.4 140.8-106.9H248v-85.3h236.1c2.3 12.7 3.9 24.9 3.9 41.4z"
-);
+var APPLE_ICON = svgAsset("apple.svg");
+var GOOGLE_ICON = svgAsset("google.svg");
+var COPY_ICON = svgAsset("copy.svg");
 
 // src/formats/html.ts
+var SHELL = asset("page.html");
+var STYLE = asset("page.css");
+var SCRIPT = asset("page.js");
 function sectionOf(feed, language = LANGUAGE) {
   const source = feed.source ?? "";
-  const futsal = source === "mlsz" && /futsal/.test(feed.category ?? "");
-  return PAGE[language].sections[futsal ? "mlsz-futsal" : source] ?? source;
+  const sections = PAGE[language].sections;
+  const futsal = /futsal/.test(feed.category ?? "") ? sections[`${source}-futsal`] : void 0;
+  return futsal ?? sections[source] ?? source;
 }
 function competitionsOf(fixtures) {
   const counts = /* @__PURE__ */ new Map();
@@ -14365,130 +14381,123 @@ function subscribeLinks(feedUrl) {
 function sectionColor(feeds) {
   return feeds.map((f) => f.color).find((c) => !!c && COLOR_RE.test(c)) ?? null;
 }
-var COPY_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="12" height="12"/><path d="M5 15V5h10"/></svg>';
-var COPY_SCRIPT = `  <script>
-    for (const b of document.querySelectorAll(".copy")) {
-      b.addEventListener("click", async () => {
-        try { await navigator.clipboard.writeText(b.dataset.copy); } catch { return; }
-        b.classList.add("copied");
-        setTimeout(() => b.classList.remove("copied"), 1500);
-      });
-    }
-  </script>
-`;
-function indexHtml(feeds, options = {}) {
-  const site = options.siteUrl ?? "";
-  const base = site && !site.endsWith("/") ? `${site}/` : site;
-  const root = options.root ?? "";
-  const language = options.language ?? LANGUAGE;
-  const text2 = PAGE[language];
-  const item = (f) => {
-    const covers = f.competitions?.length ? `
-      <p class="covers">${f.competitions.map((c) => `<span>${escapeHtml(c)}</span>`).join("")}</p>` : "";
-    if (!base) {
-      const file = `<p class="buttons"><a href="${root}${escapeHtml(f.slug)}.ics">${text2.file}</a></p>`;
-      return `    <li>
-      <h3>${escapeHtml(f.name)}</h3>
-      ${file}${covers}
+function covers(feed) {
+  if (!feed.competitions?.length) return "";
+  return `
+      <p class="covers">${feed.competitions.map((c) => `<span>${escapeHtml(c)}</span>`).join("")}</p>`;
+}
+function fileItem(feed, ctx) {
+  const file = `<p class="buttons"><a href="${ctx.root}${escapeHtml(feed.slug)}.ics">${ctx.text.file}</a></p>`;
+  return `    <li>
+      <h3>${escapeHtml(feed.name)}</h3>
+      ${file}${covers(feed)}
     </li>`;
-    }
-    const url = `${base}${f.slug}.ics`;
-    const { webcal, google } = subscribeLinks(url);
-    const link = (href, icon2, name) => `<a class="button" href="${escapeHtml(href)}" title="${name}">${icon2}<span>${name}</span></a>`;
-    const shown = escapeHtml(url.replace(/^https?:\/\//, ""));
-    return [
-      "    <li>",
-      `      <h3>${escapeHtml(f.name)}</h3>`,
-      `      <p class="buttons">${link(webcal, APPLE_ICON, text2.apple)}${link(google, GOOGLE_ICON, text2.google)}</p>${covers}`,
-      `      <p class="address"><button class="copy" type="button" data-copy="${escapeHtml(url)}" title="${text2.copy}"><span class="url"><bdi dir="ltr">${shown}</bdi></span>${COPY_ICON}<span class="done">${text2.copied}</span></button></p>`,
-      "    </li>"
-    ].join("\n");
-  };
+}
+function feedItem(feed, ctx) {
+  if (!ctx.base) return fileItem(feed, ctx);
+  const { text: text2 } = ctx;
+  const url = `${ctx.base}${feed.slug}.ics`;
+  const { webcal, google } = subscribeLinks(url);
+  const link = (href, icon, name) => `<a class="button" href="${escapeHtml(href)}" title="${name}">${icon}<span>${name}</span></a>`;
+  const shown = escapeHtml(url.replace(/^https?:\/\//, ""));
+  return [
+    "    <li>",
+    `      <h3>${escapeHtml(feed.name)}</h3>`,
+    `      <p class="buttons">${link(webcal, APPLE_ICON, text2.apple)}${link(google, GOOGLE_ICON, text2.google)}</p>${covers(feed)}`,
+    `      <p class="address"><button class="copy" type="button" data-copy="${escapeHtml(url)}" title="${text2.copy}"><span class="url"><bdi dir="ltr">${shown}</bdi></span>${COPY_ICON}<span class="done">${text2.copied}</span></button></p>`,
+    "    </li>"
+  ].join("\n");
+}
+function groupBySection(feeds, language) {
   const sections = /* @__PURE__ */ new Map();
   for (const f of feeds) {
-    const title2 = sectionOf(f, language);
-    sections.set(title2, [...sections.get(title2) ?? [], f]);
+    const title = sectionOf(f, language);
+    sections.set(title, [...sections.get(title) ?? [], f]);
   }
-  const fold2 = sections.size > 1;
-  const body = [...sections].map(([title2, list2], n) => {
-    const color = sectionColor(list2);
-    const style = color ? ` style="--cal: ${color}; --on-cal: ${textOn(color)}"` : "";
-    const items = `  <ul>
-${list2.map(item).join("\n")}
+  return sections;
+}
+function sectionHtml(title, feeds, fold2, open, ctx) {
+  const color = sectionColor(feeds);
+  const style = color ? ` style="--cal: ${color}; --on-cal: ${textOn(color)}"` : "";
+  const items = `  <ul>
+${feeds.map((f) => feedItem(f, ctx)).join("\n")}
   </ul>`;
-    if (fold2) {
-      const open = n === 0 ? " open" : "";
-      return `  <details class="sport" name="sports"${open}${style}>
-  <summary>${escapeHtml(title2)}</summary>
+  if (fold2) {
+    return `  <details class="sport" name="sports"${open ? " open" : ""}${style}>
+  <summary>${escapeHtml(title)}</summary>
 ${items}
   </details>`;
-    }
-    const heading = title2 ? `  <h2>${escapeHtml(title2)}</h2>
+  }
+  const heading = title ? `  <h2>${escapeHtml(title)}</h2>
 ` : "";
-    return `  <section class="sport"${style}>
+  return `  <section class="sport"${style}>
 ${heading}${items}
   </section>`;
-  }).join("\n");
-  const pages = options.pages ?? [];
-  const current = pages.find((p) => p.slug === options.current);
-  const pageUrl = (p) => `${root}${escapeHtml(p.slug)}/`;
-  const switcher = pages.length > 1 ? [
-    `  <p class="pages"><span class="picker"><select aria-label="${text2.page}" onchange="location.href = this.value">`,
+}
+function sectionsHtml(feeds, ctx) {
+  const sections = groupBySection(feeds, ctx.language);
+  const fold2 = sections.size > 1;
+  return [...sections].map(([title, list2], n) => sectionHtml(title, list2, fold2, n === 0, ctx)).join("\n");
+}
+function switcherHtml(pages, current, ctx) {
+  if (pages.length < 2) return "";
+  const pageUrl = (p) => `${ctx.root}${escapeHtml(p.slug)}/`;
+  return [
+    `  <p class="pages"><span class="picker"><select aria-label="${ctx.text.page}">`,
     ...pages.map(
       (p) => `    <option value="${pageUrl(p)}"${p === current ? " selected" : ""}>${escapeHtml(p.title)}</option>`
     ),
     "  </select></span></p>",
     `  <noscript><p class="pages">${pages.map((p) => `<a href="${pageUrl(p)}">${escapeHtml(p.title)}</a>`).join(" \xB7 ")}</p></noscript>`,
     ""
-  ].join("\n") : "";
-  const title = current ? `${text2.title} \u2013 ${escapeHtml(current.title)}` : text2.title;
-  return `<!doctype html>
-<html lang="${language}">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>${title}</title>
-  <style>
-    :root { color-scheme: light dark; --fg: #1d1d1f; --bg: #fff; --accent: #0a66c2; }
-    @media (prefers-color-scheme: dark) { :root { --fg: #f5f5f7; --bg: #1c1c1e; --accent: #4da3ff; } }
-    body { margin: 0 auto; max-width: 40rem; padding: 1.5rem 1rem; font: 16px/1.5 system-ui, sans-serif; color: var(--fg); background: var(--bg); }
-    h1 { font-size: 1.6rem; margin: 0 0 .5rem; }
-    .pages { margin: 1.25rem 0 1rem; }
-    .picker { position: relative; display: inline-flex; }
-    .picker::after { content: ""; position: absolute; right: 1rem; top: 50%; width: .45rem; height: .45rem; margin-top: -.35rem; border: solid var(--fg); border-width: 0 2px 2px 0; transform: rotate(45deg); pointer-events: none; }
-    select { appearance: none; -webkit-appearance: none; margin: 0; border: 2px solid var(--fg); border-radius: 0; padding: .4rem 2.6rem .4rem .8rem; font: 600 1rem/1.4 system-ui, sans-serif; color: var(--fg); background: var(--bg); cursor: pointer; }
-    option { color: var(--fg); background: var(--bg); }
-    .sport { --cal-fg: var(--on-cal, #fff); margin: 0 0 .75rem; background: var(--cal, var(--accent)); color: var(--cal-fg); }
-    @media (prefers-color-scheme: dark) { .sport { box-shadow: inset 0 0 0 1px rgb(255 255 255 / .15); } }
-    summary, .sport h2 { display: flex; align-items: center; justify-content: space-between; margin: 0; padding: .9rem 1rem; font-size: 1.05rem; font-weight: 700; }
-    summary { cursor: pointer; list-style: none; }
-    summary::-webkit-details-marker { display: none; }
-    summary::after { content: ""; width: .55rem; height: .55rem; margin-right: .2rem; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg); transition: transform .15s; }
-    details[open] summary::after { transform: rotate(-135deg); }
-    ul { list-style: none; margin: 0; padding: 0 1rem .25rem; }
-    li { display: grid; grid-template-columns: 1fr auto; column-gap: 1rem; align-items: center; padding: 1rem 0; border-top: 1px solid color-mix(in srgb, var(--cal-fg) 25%, transparent); }
-    h3 { margin: 0; font-size: 1.15rem; }
-    .buttons { display: flex; gap: 1.1rem; margin: 0; }
-    .buttons a { display: inline-flex; padding: .25rem; color: inherit; }
-    .button span, .copy .done { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-    .icon { width: 1.9rem; height: 1.9rem; }
-    .covers, .address { grid-column: 1 / -1; margin: .3rem 0 0; font-size: .9rem; color: color-mix(in srgb, var(--cal-fg) 80%, transparent); }
-    .covers span { display: block; }
-    .copy { all: unset; display: inline-flex; align-items: center; gap: .45rem; max-width: 100%; cursor: pointer; font: .8rem/1.4 ui-monospace, monospace; }
-    .copy:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
-    .copy svg { width: 1rem; height: 1rem; flex: none; }
-    .copy .url { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; direction: rtl; text-align: left; }
-    .copy.copied .url, .copy.copied svg { display: none; }
-    .copy.copied .done { position: static; width: auto; height: auto; clip-path: none; font: 600 .9rem/1.4 system-ui, sans-serif; }
-  </style>
-</head>
-<body>
-  <h1>${text2.title}</h1>
-  <p>${text2.intro}</p>
-${switcher}${body}
-${base ? COPY_SCRIPT : ""}</body>
-</html>
-`;
+  ].join("\n");
+}
+function fillShell(slots) {
+  return SHELL.replace(/\{\{(\w+)\}\}/g, (slot, name) => slots[name] ?? slot);
+}
+function indexHtml(feeds, options = {}) {
+  const site = options.siteUrl ?? "";
+  const language = options.language ?? LANGUAGE;
+  const ctx = {
+    base: site && !site.endsWith("/") ? `${site}/` : site,
+    root: options.root ?? "",
+    language,
+    text: PAGE[language]
+  };
+  const pages = options.pages ?? [];
+  const current = pages.find((p) => p.slug === options.current);
+  const switcher = switcherHtml(pages, current, ctx);
+  const scripted = ctx.base || switcher;
+  return fillShell({
+    language,
+    title: current ? `${ctx.text.title} \u2013 ${escapeHtml(current.title)}` : ctx.text.title,
+    style: `  <style>
+${STYLE}  </style>
+`,
+    heading: ctx.text.title,
+    intro: ctx.text.intro,
+    switcher,
+    sections: sectionsHtml(feeds, ctx),
+    script: scripted ? `  <script>
+${SCRIPT}  </script>
+` : ""
+  });
+}
+
+// src/formats/pages.ts
+function sitePages(calendars, options = {}) {
+  const feeds = calendars.filter((c) => c.ics).map((c) => ({ ...c, competitions: competitionsOf(c.fixtures) }));
+  const pages = options.pages ?? [];
+  const site = { siteUrl: options.siteUrl };
+  const pageHtml = (page3, root) => indexHtml(
+    feeds.filter((f) => f.page === page3.slug),
+    { ...site, pages, current: page3.slug, root, language: page3.language }
+  );
+  const main2 = pages.find((p) => p.isDefault);
+  return [
+    { path: "index.html", html: main2 ? pageHtml(main2, "") : indexHtml(feeds, site) },
+    ...pages.map((p) => ({ path: `${p.slug}/index.html`, html: pageHtml(p, "../") }))
+  ];
 }
 
 // src/state.ts
@@ -14538,12 +14547,26 @@ async function readState(dir) {
 }
 
 // src/publish/directory.ts
+function contentDigest(results, pages = []) {
+  const hash = createHash("sha256");
+  if (pages.length) hash.update(`${JSON.stringify({ pages, on: results.map((r) => [r.slug, r.page]) })}
+`);
+  for (const r of results) {
+    if (!r.ics || !r.json) continue;
+    hash.update(`${r.slug}
+${r.ics.replace(/^DTSTAMP:.*\r\n/gm, "")}
+`);
+    hash.update(`${JSON.stringify({ ...r.json, generated_at: null })}
+`);
+  }
+  return hash.digest("hex");
+}
 async function writeAtomic(path, content) {
   const tmp = `${path}.tmp`;
   await writeFile(tmp, content, "utf8");
   await rename(tmp, path);
 }
-async function writeDirectory(dir, results, state, page3 = {}, pages = []) {
+async function writeDirectory(dir, results, state, site = {}) {
   await mkdir(dir, { recursive: true });
   const written = [];
   for (const r of results) {
@@ -14553,35 +14576,41 @@ async function writeDirectory(dir, results, state, page3 = {}, pages = []) {
 `);
     written.push(`${r.slug}.ics`, `${r.slug}.json`);
   }
-  const feeds = results.filter((r) => r.ics).map((r) => ({ ...r, competitions: competitionsOf(r.fixtures) }));
-  const main2 = pages.find((p) => p.isDefault);
-  const mainHtml = main2 ? indexHtml(
-    feeds.filter((f) => f.page === main2.slug),
-    { ...page3, pages, current: main2.slug, language: main2.language }
-  ) : indexHtml(feeds, page3);
-  await writeAtomic(join2(dir, "index.html"), mainHtml);
-  for (const p of pages) {
-    await mkdir(join2(dir, p.slug), { recursive: true });
-    const html = indexHtml(
-      feeds.filter((f) => f.page === p.slug),
-      { ...page3, pages, current: p.slug, root: "../", language: p.language }
-    );
-    await writeAtomic(join2(dir, p.slug, "index.html"), html);
-    written.push(`${p.slug}/index.html`);
+  for (const { path, html } of sitePages(results, site)) {
+    await mkdir(dirname(join2(dir, path)), { recursive: true });
+    await writeAtomic(join2(dir, path), html);
+    written.push(path);
   }
   const { notes: _notes, ...published } = state;
   await writeAtomic(join2(dir, STATE_FILE), `${JSON.stringify(published)}
 `);
-  written.push("index.html", STATE_FILE);
+  written.push(STATE_FILE);
   return written;
+}
+
+// src/site.ts
+function readKeys(env) {
+  return { googleKey: env.FIXTICAL_GOOGLE_MAPS_KEY?.trim(), sources: sourceKeys(env) };
+}
+async function buildSite(config, state, client, now, options) {
+  const fetch3 = options.fetch ?? true;
+  const { results, state: next } = await build(config, state, client, now, {
+    annotations: options.annotations,
+    geocoder: fetch3 ? new Geocoder({ googleKey: options.keys.googleKey, fetch: options.fetchFn }) : null,
+    keys: options.keys.sources,
+    fetch: fetch3
+  });
+  next.digest = contentDigest(results, config.pages);
+  await writeDirectory(options.out, results, next, { siteUrl: options.siteUrl, pages: config.pages });
+  return { results, state: next };
 }
 
 // src/cli.ts
 var USAGE = `Usage: fixtical build [--config fixtical.yml] [--out public] [--state DIR]
 
 Builds one .ics feed (and a .json) per configured calendar into --out.
-The state (last good fixtures) is read from and written to --state, by
-default the output directory.`;
+The state (last good fixtures) is written to --out and read from --state,
+by default the output directory.`;
 async function main(argv, env = process.env, client = new Client(), fetchFn = defaultFetch) {
   const { values, positionals } = parseArgs({
     args: argv,
@@ -14612,11 +14641,11 @@ async function main(argv, env = process.env, client = new Client(), fetchFn = de
     return 2;
   }
   const stateDir = values.state ?? values.out;
-  const { results, state } = await build(config, await readState(stateDir), client, /* @__PURE__ */ new Date(), {
-    geocoder: new Geocoder({ googleKey: env.FIXTICAL_GOOGLE_MAPS_KEY?.trim(), fetch: fetchFn }),
-    keys: { mvlsz: env.FIXTICAL_MVLSZ_KEY?.trim() }
+  const { results } = await buildSite(config, await readState(stateDir), client, /* @__PURE__ */ new Date(), {
+    out: values.out,
+    keys: readKeys(env),
+    fetchFn
   });
-  await writeDirectory(values.out, results, state, {}, config.pages);
   let missing = 0;
   for (const r of results) {
     if (!r.error) {

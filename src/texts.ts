@@ -37,7 +37,7 @@ interface PageTexts {
   /** The page switcher's name for screen readers. */
   page: string;
   file: string;
-  /** Section headings by source, futsal apart from football. */
+  /** Section headings by source; `<source>-futsal` for its futsal calendars, when they stand apart. */
   sections: Record<string, string>;
 }
 

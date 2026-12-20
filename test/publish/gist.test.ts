@@ -54,4 +54,32 @@ describe("gist", () => {
     });
     await expect(new Gist("t", "abc", raw.fetchFn).files()).rejects.toThrow("gist file: HTTP 404");
   });
+
+  it("fails with a gist error, not a crash, when a body or a truncated file cannot be read", async () => {
+    const badJson = api({ "GET https://api.github.com/gists/abc": () => new Response("{") });
+    await expect(new Gist("t", "abc", badJson.fetchFn).files()).rejects.toThrow(
+      new GistError("gist GET: not JSON"),
+    );
+    const listing = () =>
+      Response.json({ files: { x: { truncated: true, raw_url: "https://raw.example/x" } } });
+    const offline = new Gist("t", "abc", async (url: string) => {
+      if (url === "https://raw.example/x") throw new TypeError("fetch failed: https://raw.example/x");
+      return listing();
+    });
+    await expect(offline.files()).rejects.toThrow(new GistError("gist file: TypeError"));
+    const broken = api({
+      "GET https://api.github.com/gists/abc": listing,
+      "GET https://raw.example/x": () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new TypeError("terminated"));
+            },
+          }),
+        ),
+    });
+    await expect(new Gist("t", "abc", broken.fetchFn).files()).rejects.toThrow(
+      new GistError("gist file: body unreadable"),
+    );
+  });
 });

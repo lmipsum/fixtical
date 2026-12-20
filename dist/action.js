@@ -7383,6 +7383,8 @@ function isRecord(value) {
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
+var SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+var COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 
 // src/annotations.ts
 var ANNOTATIONS_MAX_AGE_MS = 24 * 3600 * 1e3;
@@ -7462,7 +7464,6 @@ function addAnnotations(into, text2, now, maxAgeMs) {
   }
   return problems;
 }
-var PRODUCER_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 var MAX_NOTE_LENGTH = 65536;
 function updatedAt(text2) {
   try {
@@ -7482,7 +7483,7 @@ function dispatchedNote(payload) {
   }
   if (!isRecord(data) || data.annotations === void 0) return null;
   const producer = typeof data.producer === "string" ? data.producer : "";
-  if (!PRODUCER_RE.test(producer)) return "dispatch: producer: lowercase letters, digits and dashes";
+  if (!SLUG_RE.test(producer)) return "dispatch: producer: lowercase letters, digits and dashes";
   const text2 = JSON.stringify(data.annotations);
   if (text2.length > MAX_NOTE_LENGTH) return "dispatch: annotations too large";
   return { producer, text: text2 };
@@ -14029,13 +14030,15 @@ var mrsz = {
 };
 
 // src/sources/mvlsz.ts
+var NAME = "mvlsz";
+var KEY_ENV = "FIXTICAL_MVLSZ_KEY";
 var API = "https://ivr.waterpolo.hu/api/public";
 var SITE3 = "https://www.waterpolo.hu";
 var ZONE = "Europe/Budapest";
 var GENDERS = { men: "male", women: "female" };
 async function api(ctx, path, what) {
-  const key = ctx.keys?.mvlsz;
-  if (!key) throw new SourceError("FIXTICAL_MVLSZ_KEY is not set");
+  const key = ctx.keys?.[NAME];
+  if (!key) throw new SourceError(`${KEY_ENV} is not set`);
   const body = await page(ctx, `${API}/${path}`, what, void 0, { "X-AUTH-API-KEY": key });
   try {
     return JSON.parse(body);
@@ -14092,16 +14095,17 @@ function list(data, what) {
 }
 async function games(ctx, competition) {
   const all2 = [];
-  for (let page3 = 1; page3 <= 20; page3++) {
-    const path = `games?filter[competition_id]=${competition}&include=facility&per_page=500&page=${page3}`;
+  for (let pageNumber = 1; pageNumber <= 20; pageNumber++) {
+    const path = `games?filter[competition_id]=${competition}&include=facility&per_page=500&page=${pageNumber}`;
     const data = await api(ctx, path, "games");
     all2.push(...list(data, "games"));
-    if (page3 >= Number(data?.last_page ?? 1)) break;
+    if (pageNumber >= Number(data?.last_page ?? 1)) break;
   }
   return all2;
 }
 var mvlsz = {
-  name: "mvlsz",
+  name: NAME,
+  keyEnv: KEY_ENV,
   validate(cal) {
     const problems = [];
     if (cal.club === null) problems.push("club: required for this source");
@@ -14140,6 +14144,11 @@ var SOURCES = /* @__PURE__ */ new Map([
   [mvlsz.name, mvlsz],
   [mrsz.name, mrsz]
 ]);
+function sourceKeys(env) {
+  const keys = {};
+  for (const source of SOURCES.values()) if (source.keyEnv) keys[source.name] = env[source.keyEnv]?.trim();
+  return keys;
+}
 
 // src/build.ts
 var STALE_AFTER_MS = 2 * 86400 * 1e3;
@@ -14238,8 +14247,6 @@ var ConfigError = class extends Error {
     this.problems = problems;
   }
 };
-var SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
-var COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 var CALENDAR_KEYS = /* @__PURE__ */ new Set([
   "source",
   "slug",
@@ -14449,6 +14456,10 @@ function encodeHeader(text2) {
 function isTopic(topic) {
   return TOPIC_RE.test(topic);
 }
+function parseTopic(setting) {
+  const name = setting.replace(/^(?:https?:\/\/)?ntfy\.sh\//, "").replace(/\/+$/, "");
+  return isTopic(name) ? name : null;
+}
 async function sendNtfy(topic, title, message, fetchFn = defaultFetch) {
   if (!isTopic(topic)) return false;
   try {
@@ -14464,29 +14475,105 @@ async function sendNtfy(topic, title, message, fetchFn = defaultFetch) {
   }
 }
 
+// src/publish/gist.ts
+var API2 = "https://api.github.com/gists";
+var GistError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "GistError";
+  }
+};
+var Gist = class {
+  token;
+  id;
+  fetchFn;
+  constructor(token, id, fetchFn = defaultFetch) {
+    this.token = token;
+    this.id = id;
+    this.fetchFn = fetchFn;
+  }
+  /** A request whose failure, whatever its cause, is a GistError naming `what` and never the URL. */
+  async request(what, url, init = {}) {
+    let response;
+    try {
+      response = await this.fetchFn(url, { ...init, signal: AbortSignal.timeout(3e4) });
+    } catch (e) {
+      throw new GistError(`${what}: ${e instanceof Error ? e.name : "request failed"}`);
+    }
+    if (!response.ok) throw new GistError(`${what}: HTTP ${response.status}`);
+    return response;
+  }
+  /** The body of a response; one cut short or not JSON is a GistError too. */
+  async read(what, response, body) {
+    try {
+      return await body(response);
+    } catch (e) {
+      throw new GistError(`${what}: ${e instanceof SyntaxError ? "not JSON" : "body unreadable"}`);
+    }
+  }
+  async call(method, body) {
+    const what = `gist ${method}`;
+    const response = await this.request(what, `${API2}/${encodeURIComponent(this.id)}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${this.token}`,
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "fixtical",
+        ...body ? { "Content-Type": "application/json" } : {}
+      },
+      ...body ? { body } : {}
+    });
+    return await this.read(what, response, (r) => r.json());
+  }
+  /** The gist's files by name. */
+  async files() {
+    const data = await this.call("GET");
+    const files = /* @__PURE__ */ new Map();
+    for (const [name, file] of Object.entries(data.files ?? {})) {
+      if (file.truncated && file.raw_url) {
+        const raw = await this.request("gist file", file.raw_url);
+        files.set(name, await this.read("gist file", raw, (r) => r.text()));
+      } else {
+        files.set(name, file.content ?? "");
+      }
+    }
+    return files;
+  }
+  async update(files) {
+    const body = Object.fromEntries(Object.entries(files).map(([name, content]) => [name, { content }]));
+    await this.call("PATCH", JSON.stringify({ files: body }));
+  }
+};
+
 // src/publish/directory.ts
 import { createHash } from "node:crypto";
 import { mkdir, rename, writeFile } from "node:fs/promises";
-import { join as join2 } from "node:path";
+import { dirname, join as join2 } from "node:path";
+
+// src/formats/assets.ts
+import { readFileSync } from "node:fs";
+function asset(name) {
+  return readFileSync(new URL(`./assets/${name}`, import.meta.url), "utf8");
+}
+function svgAsset(name) {
+  return asset(name).replace(/<!--[\s\S]*?-->/g, "").trim();
+}
 
 // src/formats/icons.ts
-function icon(viewBox, path) {
-  return `<svg class="icon" viewBox="${viewBox}" aria-hidden="true" fill="currentColor"><path d="${path}"/></svg>`;
-}
-var APPLE_ICON = icon(
-  "0 0 384 512",
-  "M318.7 268.7c-.2-36.7 16.4-64.4 50-84.8-18.8-26.9-47.2-41.7-84.7-44.6-35.5-2.8-74.3 20.7-88.5 20.7-15 0-49.4-19.7-76.4-19.7C63.3 141.2 4 184.8 4 273.5q0 39.3 14.4 81.2c12.8 36.7 59 126.7 107.2 125.2 25.2-.6 43-17.9 75.8-17.9 31.8 0 48.3 17.9 76.4 17.9 48.6-.7 90.4-82.5 102.6-119.3-65.2-30.7-61.7-90-61.7-91.9zm-56.6-164.2c27.3-32.4 24.8-61.9 24-72.5-24.1 1.4-52 16.4-67.9 34.9-17.5 19.8-27.8 44.3-25.6 71.9 26.1 2 49.9-11.4 69.5-34.3z"
-);
-var GOOGLE_ICON = icon(
-  "0 0 488 512",
-  "M488 261.8C488 403.3 391.1 504 248 504 110.8 504 0 393.2 0 256S110.8 8 248 8c66.8 0 123 24.5 166.3 64.9l-67.5 64.9C258.5 52.6 94.3 116.6 94.3 256c0 86.5 69.1 156.6 153.7 156.6 98.2 0 135-70.4 140.8-106.9H248v-85.3h236.1c2.3 12.7 3.9 24.9 3.9 41.4z"
-);
+var APPLE_ICON = svgAsset("apple.svg");
+var GOOGLE_ICON = svgAsset("google.svg");
+var COPY_ICON = svgAsset("copy.svg");
 
 // src/formats/html.ts
+var SHELL = asset("page.html");
+var STYLE = asset("page.css");
+var SCRIPT = asset("page.js");
 function sectionOf(feed, language = LANGUAGE) {
   const source = feed.source ?? "";
-  const futsal = source === "mlsz" && /futsal/.test(feed.category ?? "");
-  return PAGE[language].sections[futsal ? "mlsz-futsal" : source] ?? source;
+  const sections = PAGE[language].sections;
+  const futsal = /futsal/.test(feed.category ?? "") ? sections[`${source}-futsal`] : void 0;
+  return futsal ?? sections[source] ?? source;
 }
 function competitionsOf(fixtures) {
   const counts = /* @__PURE__ */ new Map();
@@ -14510,130 +14597,123 @@ function subscribeLinks(feedUrl) {
 function sectionColor(feeds) {
   return feeds.map((f) => f.color).find((c) => !!c && COLOR_RE.test(c)) ?? null;
 }
-var COPY_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="12" height="12"/><path d="M5 15V5h10"/></svg>';
-var COPY_SCRIPT = `  <script>
-    for (const b of document.querySelectorAll(".copy")) {
-      b.addEventListener("click", async () => {
-        try { await navigator.clipboard.writeText(b.dataset.copy); } catch { return; }
-        b.classList.add("copied");
-        setTimeout(() => b.classList.remove("copied"), 1500);
-      });
-    }
-  </script>
-`;
-function indexHtml(feeds, options = {}) {
-  const site = options.siteUrl ?? "";
-  const base = site && !site.endsWith("/") ? `${site}/` : site;
-  const root = options.root ?? "";
-  const language = options.language ?? LANGUAGE;
-  const text2 = PAGE[language];
-  const item = (f) => {
-    const covers = f.competitions?.length ? `
-      <p class="covers">${f.competitions.map((c) => `<span>${escapeHtml(c)}</span>`).join("")}</p>` : "";
-    if (!base) {
-      const file = `<p class="buttons"><a href="${root}${escapeHtml(f.slug)}.ics">${text2.file}</a></p>`;
-      return `    <li>
-      <h3>${escapeHtml(f.name)}</h3>
-      ${file}${covers}
+function covers(feed) {
+  if (!feed.competitions?.length) return "";
+  return `
+      <p class="covers">${feed.competitions.map((c) => `<span>${escapeHtml(c)}</span>`).join("")}</p>`;
+}
+function fileItem(feed, ctx) {
+  const file = `<p class="buttons"><a href="${ctx.root}${escapeHtml(feed.slug)}.ics">${ctx.text.file}</a></p>`;
+  return `    <li>
+      <h3>${escapeHtml(feed.name)}</h3>
+      ${file}${covers(feed)}
     </li>`;
-    }
-    const url = `${base}${f.slug}.ics`;
-    const { webcal, google } = subscribeLinks(url);
-    const link = (href, icon2, name) => `<a class="button" href="${escapeHtml(href)}" title="${name}">${icon2}<span>${name}</span></a>`;
-    const shown = escapeHtml(url.replace(/^https?:\/\//, ""));
-    return [
-      "    <li>",
-      `      <h3>${escapeHtml(f.name)}</h3>`,
-      `      <p class="buttons">${link(webcal, APPLE_ICON, text2.apple)}${link(google, GOOGLE_ICON, text2.google)}</p>${covers}`,
-      `      <p class="address"><button class="copy" type="button" data-copy="${escapeHtml(url)}" title="${text2.copy}"><span class="url"><bdi dir="ltr">${shown}</bdi></span>${COPY_ICON}<span class="done">${text2.copied}</span></button></p>`,
-      "    </li>"
-    ].join("\n");
-  };
+}
+function feedItem(feed, ctx) {
+  if (!ctx.base) return fileItem(feed, ctx);
+  const { text: text2 } = ctx;
+  const url = `${ctx.base}${feed.slug}.ics`;
+  const { webcal, google } = subscribeLinks(url);
+  const link = (href, icon, name) => `<a class="button" href="${escapeHtml(href)}" title="${name}">${icon}<span>${name}</span></a>`;
+  const shown = escapeHtml(url.replace(/^https?:\/\//, ""));
+  return [
+    "    <li>",
+    `      <h3>${escapeHtml(feed.name)}</h3>`,
+    `      <p class="buttons">${link(webcal, APPLE_ICON, text2.apple)}${link(google, GOOGLE_ICON, text2.google)}</p>${covers(feed)}`,
+    `      <p class="address"><button class="copy" type="button" data-copy="${escapeHtml(url)}" title="${text2.copy}"><span class="url"><bdi dir="ltr">${shown}</bdi></span>${COPY_ICON}<span class="done">${text2.copied}</span></button></p>`,
+    "    </li>"
+  ].join("\n");
+}
+function groupBySection(feeds, language) {
   const sections = /* @__PURE__ */ new Map();
   for (const f of feeds) {
-    const title2 = sectionOf(f, language);
-    sections.set(title2, [...sections.get(title2) ?? [], f]);
+    const title = sectionOf(f, language);
+    sections.set(title, [...sections.get(title) ?? [], f]);
   }
-  const fold2 = sections.size > 1;
-  const body = [...sections].map(([title2, list2], n) => {
-    const color = sectionColor(list2);
-    const style = color ? ` style="--cal: ${color}; --on-cal: ${textOn(color)}"` : "";
-    const items = `  <ul>
-${list2.map(item).join("\n")}
+  return sections;
+}
+function sectionHtml(title, feeds, fold2, open, ctx) {
+  const color = sectionColor(feeds);
+  const style = color ? ` style="--cal: ${color}; --on-cal: ${textOn(color)}"` : "";
+  const items = `  <ul>
+${feeds.map((f) => feedItem(f, ctx)).join("\n")}
   </ul>`;
-    if (fold2) {
-      const open = n === 0 ? " open" : "";
-      return `  <details class="sport" name="sports"${open}${style}>
-  <summary>${escapeHtml(title2)}</summary>
+  if (fold2) {
+    return `  <details class="sport" name="sports"${open ? " open" : ""}${style}>
+  <summary>${escapeHtml(title)}</summary>
 ${items}
   </details>`;
-    }
-    const heading = title2 ? `  <h2>${escapeHtml(title2)}</h2>
+  }
+  const heading = title ? `  <h2>${escapeHtml(title)}</h2>
 ` : "";
-    return `  <section class="sport"${style}>
+  return `  <section class="sport"${style}>
 ${heading}${items}
   </section>`;
-  }).join("\n");
-  const pages = options.pages ?? [];
-  const current = pages.find((p) => p.slug === options.current);
-  const pageUrl = (p) => `${root}${escapeHtml(p.slug)}/`;
-  const switcher = pages.length > 1 ? [
-    `  <p class="pages"><span class="picker"><select aria-label="${text2.page}" onchange="location.href = this.value">`,
+}
+function sectionsHtml(feeds, ctx) {
+  const sections = groupBySection(feeds, ctx.language);
+  const fold2 = sections.size > 1;
+  return [...sections].map(([title, list2], n) => sectionHtml(title, list2, fold2, n === 0, ctx)).join("\n");
+}
+function switcherHtml(pages, current, ctx) {
+  if (pages.length < 2) return "";
+  const pageUrl = (p) => `${ctx.root}${escapeHtml(p.slug)}/`;
+  return [
+    `  <p class="pages"><span class="picker"><select aria-label="${ctx.text.page}">`,
     ...pages.map(
       (p) => `    <option value="${pageUrl(p)}"${p === current ? " selected" : ""}>${escapeHtml(p.title)}</option>`
     ),
     "  </select></span></p>",
     `  <noscript><p class="pages">${pages.map((p) => `<a href="${pageUrl(p)}">${escapeHtml(p.title)}</a>`).join(" \xB7 ")}</p></noscript>`,
     ""
-  ].join("\n") : "";
-  const title = current ? `${text2.title} \u2013 ${escapeHtml(current.title)}` : text2.title;
-  return `<!doctype html>
-<html lang="${language}">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>${title}</title>
-  <style>
-    :root { color-scheme: light dark; --fg: #1d1d1f; --bg: #fff; --accent: #0a66c2; }
-    @media (prefers-color-scheme: dark) { :root { --fg: #f5f5f7; --bg: #1c1c1e; --accent: #4da3ff; } }
-    body { margin: 0 auto; max-width: 40rem; padding: 1.5rem 1rem; font: 16px/1.5 system-ui, sans-serif; color: var(--fg); background: var(--bg); }
-    h1 { font-size: 1.6rem; margin: 0 0 .5rem; }
-    .pages { margin: 1.25rem 0 1rem; }
-    .picker { position: relative; display: inline-flex; }
-    .picker::after { content: ""; position: absolute; right: 1rem; top: 50%; width: .45rem; height: .45rem; margin-top: -.35rem; border: solid var(--fg); border-width: 0 2px 2px 0; transform: rotate(45deg); pointer-events: none; }
-    select { appearance: none; -webkit-appearance: none; margin: 0; border: 2px solid var(--fg); border-radius: 0; padding: .4rem 2.6rem .4rem .8rem; font: 600 1rem/1.4 system-ui, sans-serif; color: var(--fg); background: var(--bg); cursor: pointer; }
-    option { color: var(--fg); background: var(--bg); }
-    .sport { --cal-fg: var(--on-cal, #fff); margin: 0 0 .75rem; background: var(--cal, var(--accent)); color: var(--cal-fg); }
-    @media (prefers-color-scheme: dark) { .sport { box-shadow: inset 0 0 0 1px rgb(255 255 255 / .15); } }
-    summary, .sport h2 { display: flex; align-items: center; justify-content: space-between; margin: 0; padding: .9rem 1rem; font-size: 1.05rem; font-weight: 700; }
-    summary { cursor: pointer; list-style: none; }
-    summary::-webkit-details-marker { display: none; }
-    summary::after { content: ""; width: .55rem; height: .55rem; margin-right: .2rem; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg); transition: transform .15s; }
-    details[open] summary::after { transform: rotate(-135deg); }
-    ul { list-style: none; margin: 0; padding: 0 1rem .25rem; }
-    li { display: grid; grid-template-columns: 1fr auto; column-gap: 1rem; align-items: center; padding: 1rem 0; border-top: 1px solid color-mix(in srgb, var(--cal-fg) 25%, transparent); }
-    h3 { margin: 0; font-size: 1.15rem; }
-    .buttons { display: flex; gap: 1.1rem; margin: 0; }
-    .buttons a { display: inline-flex; padding: .25rem; color: inherit; }
-    .button span, .copy .done { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-    .icon { width: 1.9rem; height: 1.9rem; }
-    .covers, .address { grid-column: 1 / -1; margin: .3rem 0 0; font-size: .9rem; color: color-mix(in srgb, var(--cal-fg) 80%, transparent); }
-    .covers span { display: block; }
-    .copy { all: unset; display: inline-flex; align-items: center; gap: .45rem; max-width: 100%; cursor: pointer; font: .8rem/1.4 ui-monospace, monospace; }
-    .copy:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
-    .copy svg { width: 1rem; height: 1rem; flex: none; }
-    .copy .url { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; direction: rtl; text-align: left; }
-    .copy.copied .url, .copy.copied svg { display: none; }
-    .copy.copied .done { position: static; width: auto; height: auto; clip-path: none; font: 600 .9rem/1.4 system-ui, sans-serif; }
-  </style>
-</head>
-<body>
-  <h1>${text2.title}</h1>
-  <p>${text2.intro}</p>
-${switcher}${body}
-${base ? COPY_SCRIPT : ""}</body>
-</html>
-`;
+  ].join("\n");
+}
+function fillShell(slots) {
+  return SHELL.replace(/\{\{(\w+)\}\}/g, (slot, name) => slots[name] ?? slot);
+}
+function indexHtml(feeds, options = {}) {
+  const site = options.siteUrl ?? "";
+  const language = options.language ?? LANGUAGE;
+  const ctx = {
+    base: site && !site.endsWith("/") ? `${site}/` : site,
+    root: options.root ?? "",
+    language,
+    text: PAGE[language]
+  };
+  const pages = options.pages ?? [];
+  const current = pages.find((p) => p.slug === options.current);
+  const switcher = switcherHtml(pages, current, ctx);
+  const scripted = ctx.base || switcher;
+  return fillShell({
+    language,
+    title: current ? `${ctx.text.title} \u2013 ${escapeHtml(current.title)}` : ctx.text.title,
+    style: `  <style>
+${STYLE}  </style>
+`,
+    heading: ctx.text.title,
+    intro: ctx.text.intro,
+    switcher,
+    sections: sectionsHtml(feeds, ctx),
+    script: scripted ? `  <script>
+${SCRIPT}  </script>
+` : ""
+  });
+}
+
+// src/formats/pages.ts
+function sitePages(calendars, options = {}) {
+  const feeds = calendars.filter((c) => c.ics).map((c) => ({ ...c, competitions: competitionsOf(c.fixtures) }));
+  const pages = options.pages ?? [];
+  const site = { siteUrl: options.siteUrl };
+  const pageHtml = (page3, root) => indexHtml(
+    feeds.filter((f) => f.page === page3.slug),
+    { ...site, pages, current: page3.slug, root, language: page3.language }
+  );
+  const main = pages.find((p) => p.isDefault);
+  return [
+    { path: "index.html", html: main ? pageHtml(main, "") : indexHtml(feeds, site) },
+    ...pages.map((p) => ({ path: `${p.slug}/index.html`, html: pageHtml(p, "../") }))
+  ];
 }
 
 // src/state.ts
@@ -14685,8 +14765,7 @@ async function readState(dir) {
 // src/publish/directory.ts
 function contentDigest(results, pages = []) {
   const hash = createHash("sha256");
-  if (pages.length)
-    hash.update(`${JSON.stringify({ pages, on: results.map((r) => [r.slug, r.page]) })}
+  if (pages.length) hash.update(`${JSON.stringify({ pages, on: results.map((r) => [r.slug, r.page]) })}
 `);
   for (const r of results) {
     if (!r.ics || !r.json) continue;
@@ -14703,7 +14782,7 @@ async function writeAtomic(path, content) {
   await writeFile(tmp, content, "utf8");
   await rename(tmp, path);
 }
-async function writeDirectory(dir, results, state, page3 = {}, pages = []) {
+async function writeDirectory(dir, results, state, site = {}) {
   await mkdir(dir, { recursive: true });
   const written = [];
   for (const r of results) {
@@ -14713,87 +14792,34 @@ async function writeDirectory(dir, results, state, page3 = {}, pages = []) {
 `);
     written.push(`${r.slug}.ics`, `${r.slug}.json`);
   }
-  const feeds = results.filter((r) => r.ics).map((r) => ({ ...r, competitions: competitionsOf(r.fixtures) }));
-  const main = pages.find((p) => p.isDefault);
-  const mainHtml = main ? indexHtml(
-    feeds.filter((f) => f.page === main.slug),
-    { ...page3, pages, current: main.slug, language: main.language }
-  ) : indexHtml(feeds, page3);
-  await writeAtomic(join2(dir, "index.html"), mainHtml);
-  for (const p of pages) {
-    await mkdir(join2(dir, p.slug), { recursive: true });
-    const html = indexHtml(
-      feeds.filter((f) => f.page === p.slug),
-      { ...page3, pages, current: p.slug, root: "../", language: p.language }
-    );
-    await writeAtomic(join2(dir, p.slug, "index.html"), html);
-    written.push(`${p.slug}/index.html`);
+  for (const { path, html } of sitePages(results, site)) {
+    await mkdir(dirname(join2(dir, path)), { recursive: true });
+    await writeAtomic(join2(dir, path), html);
+    written.push(path);
   }
   const { notes: _notes, ...published } = state;
   await writeAtomic(join2(dir, STATE_FILE), `${JSON.stringify(published)}
 `);
-  written.push("index.html", STATE_FILE);
+  written.push(STATE_FILE);
   return written;
 }
 
-// src/publish/gist.ts
-var API2 = "https://api.github.com/gists";
-var GistError = class extends Error {
-  constructor(message) {
-    super(message);
-    this.name = "GistError";
-  }
-};
-var Gist = class {
-  token;
-  id;
-  fetchFn;
-  constructor(token, id, fetchFn = defaultFetch) {
-    this.token = token;
-    this.id = id;
-    this.fetchFn = fetchFn;
-  }
-  async call(method, body) {
-    let response;
-    try {
-      response = await this.fetchFn(`${API2}/${encodeURIComponent(this.id)}`, {
-        method,
-        headers: {
-          Authorization: `Bearer ${this.token}`,
-          Accept: "application/vnd.github+json",
-          "X-GitHub-Api-Version": "2022-11-28",
-          "User-Agent": "fixtical",
-          ...body ? { "Content-Type": "application/json" } : {}
-        },
-        ...body ? { body } : {},
-        signal: AbortSignal.timeout(3e4)
-      });
-    } catch (e) {
-      throw new GistError(`gist ${method}: ${e instanceof Error ? e.name : "request failed"}`);
-    }
-    if (!response.ok) throw new GistError(`gist ${method}: HTTP ${response.status}`);
-    return await response.json();
-  }
-  /** The gist's files by name. */
-  async files() {
-    const data = await this.call("GET");
-    const files = /* @__PURE__ */ new Map();
-    for (const [name, file] of Object.entries(data.files ?? {})) {
-      if (file.truncated && file.raw_url) {
-        const raw = await this.fetchFn(file.raw_url, { signal: AbortSignal.timeout(3e4) });
-        if (!raw.ok) throw new GistError(`gist file: HTTP ${raw.status}`);
-        files.set(name, await raw.text());
-      } else {
-        files.set(name, file.content ?? "");
-      }
-    }
-    return files;
-  }
-  async update(files) {
-    const body = Object.fromEntries(Object.entries(files).map(([name, content]) => [name, { content }]));
-    await this.call("PATCH", JSON.stringify({ files: body }));
-  }
-};
+// src/site.ts
+function readKeys(env) {
+  return { googleKey: env.FIXTICAL_GOOGLE_MAPS_KEY?.trim(), sources: sourceKeys(env) };
+}
+async function buildSite(config, state, client, now, options) {
+  const fetch3 = options.fetch ?? true;
+  const { results, state: next } = await build(config, state, client, now, {
+    annotations: options.annotations,
+    geocoder: fetch3 ? new Geocoder({ googleKey: options.keys.googleKey, fetch: options.fetchFn }) : null,
+    keys: options.keys.sources,
+    fetch: fetch3
+  });
+  next.digest = contentDigest(results, config.pages);
+  await writeDirectory(options.out, results, next, { siteUrl: options.siteUrl, pages: config.pages });
+  return { results, state: next };
+}
 
 // src/action.ts
 function input(env, name) {
@@ -14848,34 +14874,57 @@ async function notify(results, topic, fetchFn) {
     }
   }
 }
-async function run(env = process.env, client = new Client(), fetchFn = defaultFetch) {
-  const token = env.FIXTICAL_GIST_TOKEN?.trim();
-  const gistId = env.FIXTICAL_GIST_ID?.trim();
-  const rawTopic = env.FIXTICAL_NTFY_TOPIC?.trim();
-  const topic = rawTopic?.replace(/^(?:https?:\/\/)?ntfy\.sh\//, "").replace(/\/+$/, "");
-  const googleKey = env.FIXTICAL_GOOGLE_MAPS_KEY?.trim();
-  const mvlszKey = env.FIXTICAL_MVLSZ_KEY?.trim();
-  mask(token, gistId, rawTopic, topic, topic && `ntfy.sh/${topic}`, googleKey, mvlszKey);
-  if (topic && !isTopic(topic))
-    command("warning", "FIXTICAL_NTFY_TOPIC is not an ntfy topic name; notifications are off.");
-  const notifyTopic = topic && isTopic(topic) ? topic : null;
-  const configPath = input(env, "config") || "fixtical.yml";
-  const configText = env.FIXTICAL_CONFIG?.trim();
-  const configName = configText ? "FIXTICAL_CONFIG" : "fixtical.yml";
-  const out = input(env, "out") || "public";
-  let config;
+function readCredentials(env) {
+  const topicSetting = env.FIXTICAL_NTFY_TOPIC?.trim();
+  return {
+    token: env.FIXTICAL_GIST_TOKEN?.trim(),
+    gistId: env.FIXTICAL_GIST_ID?.trim(),
+    topicSetting,
+    topic: topicSetting ? parseTopic(topicSetting) : null,
+    keys: readKeys(env)
+  };
+}
+function maskCredentials(c) {
+  mask(c.token, c.gistId, c.topicSetting, c.topic ?? void 0, c.topic ? `ntfy.sh/${c.topic}` : void 0);
+  mask(c.keys.googleKey, ...Object.values(c.keys.sources));
+}
+async function loadActionConfig(env) {
+  const path = input(env, "config") || "fixtical.yml";
+  const text2 = env.FIXTICAL_CONFIG?.trim();
+  const name = text2 ? "FIXTICAL_CONFIG" : "fixtical.yml";
   try {
-    config = configText ? loadConfig(configText, configName) : await readConfig(configPath);
+    return { config: text2 ? loadConfig(text2, name) : await readConfig(path), path };
   } catch (e) {
     if (!(e instanceof ConfigError)) throw e;
-    for (const problem of e.problems) command("error", problem, configName);
-    return 1;
+    for (const problem of e.problems) command("error", problem, name);
+    return null;
   }
+}
+async function report(env, results, changed) {
+  for (const r of results) {
+    if (r.error) command(r.ics ? "warning" : "error", r.error, r.slug);
+  }
+  await addSummary(env, summaryTable(results));
+  await setOutput(env, "configured", "true");
+  await setOutput(env, "changed", String(changed));
+  return results.some((r) => !r.ics) ? 1 : 0;
+}
+async function run(env = process.env, client = new Client(), fetchFn = defaultFetch) {
+  const credentials = readCredentials(env);
+  maskCredentials(credentials);
+  const { topic } = credentials;
+  if (credentials.topicSetting && !topic)
+    command("warning", "FIXTICAL_NTFY_TOPIC is not an ntfy topic name; notifications are off.");
+  const loaded = await loadActionConfig(env);
+  if (!loaded) return 1;
+  const { config } = loaded;
   if (!config) {
-    await addSummary(env, `Not configured: add ${configPath} to build calendars.`);
+    await addSummary(env, `Not configured: add ${loaded.path} to build calendars.`);
     await setOutput(env, "configured", "false");
     return 0;
   }
+  const out = input(env, "out") || "public";
+  const { token, gistId } = credentials;
   const gist = token && gistId ? new Gist(token, gistId, fetchFn) : null;
   try {
     const gistFiles = gist ? await gist.files() : null;
@@ -14884,31 +14933,25 @@ async function run(env = process.env, client = new Client(), fetchFn = defaultFe
     const { annotations, notes, problems } = collectNotes(state.notes ?? {}, input(env, "dispatch"), now);
     for (const problem of problems) command("warning", problem, "annotations");
     const fetch3 = input(env, "fetch") === "always" || fetchDue(state, now);
-    const { results, state: next } = await build(config, state, client, now, {
+    const { results, state: next } = await buildSite(config, state, client, now, {
+      out,
+      siteUrl: input(env, "site_url"),
       annotations,
-      geocoder: fetch3 ? new Geocoder({ googleKey, fetch: fetchFn }) : null,
-      keys: { mvlsz: mvlszKey },
-      fetch: fetch3
+      fetch: fetch3,
+      keys: credentials.keys,
+      fetchFn
     });
-    if (Object.keys(notes).length) next.notes = notes;
-    next.digest = contentDigest(results, config.pages);
     const changed = fetch3 || next.digest !== state.digest;
-    await writeDirectory(out, results, next, { siteUrl: input(env, "site_url") }, config.pages);
+    if (Object.keys(notes).length) next.notes = notes;
     const stateText = `${JSON.stringify(next)}
 `;
     if (gist && gistFiles?.get(STATE_FILE) !== stateText) await gist.update({ [STATE_FILE]: stateText });
-    if (notifyTopic) await notify(results, notifyTopic, fetchFn);
+    if (topic) await notify(results, topic, fetchFn);
     if (input(env, "notify_test") === "true") {
-      const sent = notifyTopic && await sendNtfy(notifyTopic, "fixtical", NOTIFY.test, fetchFn);
+      const sent = topic && await sendNtfy(topic, "fixtical", NOTIFY.test, fetchFn);
       command(sent ? "notice" : "warning", sent ? "Test notification sent." : "Test notification not sent.");
     }
-    for (const r of results) {
-      if (r.error) command(r.ics ? "warning" : "error", r.error, r.slug);
-    }
-    await addSummary(env, summaryTable(results));
-    await setOutput(env, "configured", "true");
-    await setOutput(env, "changed", String(changed));
-    return results.some((r) => !r.ics) ? 1 : 0;
+    return await report(env, results, changed);
   } catch (e) {
     if (!(e instanceof GistError || e instanceof StateError)) throw e;
     command("error", e.message, e instanceof GistError ? "gist" : "state");

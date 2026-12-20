@@ -1,17 +1,15 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
-import { build } from "./build.ts";
 import { type Config, ConfigError, readConfig } from "./config.ts";
-import { Geocoder } from "./geocode.ts";
 import { Client, defaultFetch, type FetchLike } from "./http.ts";
-import { writeDirectory } from "./publish/directory.ts";
+import { buildSite, readKeys } from "./site.ts";
 import { readState } from "./state.ts";
 
 const USAGE = `Usage: fixtical build [--config fixtical.yml] [--out public] [--state DIR]
 
 Builds one .ics feed (and a .json) per configured calendar into --out.
-The state (last good fixtures) is read from and written to --state, by
-default the output directory.`;
+The state (last good fixtures) is written to --out and read from --state,
+by default the output directory.`;
 
 export async function main(
   argv: string[],
@@ -48,11 +46,11 @@ export async function main(
     return 2;
   }
   const stateDir = values.state ?? values.out;
-  const { results, state } = await build(config, await readState(stateDir), client, new Date(), {
-    geocoder: new Geocoder({ googleKey: env.FIXTICAL_GOOGLE_MAPS_KEY?.trim(), fetch: fetchFn }),
-    keys: { mvlsz: env.FIXTICAL_MVLSZ_KEY?.trim() },
+  const { results } = await buildSite(config, await readState(stateDir), client, new Date(), {
+    out: values.out,
+    keys: readKeys(env),
+    fetchFn,
   });
-  await writeDirectory(values.out, results, state, {}, config.pages);
   let missing = 0;
   for (const r of results) {
     if (!r.error) {

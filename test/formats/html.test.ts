@@ -18,6 +18,8 @@ describe("index page", () => {
     expect(html).toContain('<bdi dir="ltr">x.github.io/fixtical/ujpest.ics</bdi>');
     expect(html).toContain("<script>");
     expect(html).not.toContain(".json");
+    // The icons' attribution stays in their files, out of the page.
+    expect(html).not.toContain("<!--");
   });
 
   it("colours a section after its first calendar with a colour, with readable text and the apps' icons", () => {
@@ -30,6 +32,7 @@ describe("index page", () => {
       site,
     );
     expect(html).toContain('<section class="sport" style="--cal: #623A96; --on-cal: #fff">');
+    expect(html).toContain("background: var(--cal, var(--accent));");
     expect(html.match(/<svg class="icon"/g)).toHaveLength(4);
     expect(indexHtml([{ slug: "a", name: "A", color: "red" }], site)).toContain('<section class="sport">');
     expect(textOn("#FFC22D")).toBe("#000");
@@ -65,6 +68,13 @@ describe("index page", () => {
     expect(at.every((i, n) => i > (at[n - 1] ?? -1))).toBe(true);
     expect(sectionOf({ slug: "e", name: "E", source: "mrsz" })).toBe("Röplabda – MRSZ");
     expect(sectionOf({ slug: "f", name: "F", source: "other" })).toBe("other");
+    // A futsal category stands apart only where the source has a futsal heading.
+    expect(sectionOf({ slug: "g", name: "G", source: "mlsz", category: "women-futsal" })).toBe(
+      "Futsal – MLSZ adatbank",
+    );
+    expect(sectionOf({ slug: "h", name: "H", source: "mvlsz", category: "futsal" })).toBe(
+      "Vízilabda – MVLSZ adatbank",
+    );
     expect(html).toContain(
       '<details class="sport" name="sports" open>\n  <summary>Labdarúgás – MLSZ adatbank</summary>',
     );
@@ -93,7 +103,9 @@ describe("index page", () => {
       current: "bekescsaba",
       root: "../",
     });
-    expect(html).toContain('<select aria-label="Oldal" onchange="location.href = this.value">');
+    // The switcher opens a page by the page's script, not by an inline handler.
+    expect(html).toContain('<select aria-label="Oldal">');
+    expect(html).toContain("location.href = select.value;");
     expect(html).toContain('<option value="../ujpest/">Újpest</option>');
     expect(html).toContain('<option value="../bekescsaba/" selected>Békéscsaba</option>');
     expect(html).toContain(
@@ -101,9 +113,10 @@ describe("index page", () => {
     );
     expect(html).toContain("<title>Meccsnaptárak – Békéscsaba</title>");
     expect(html).toContain('<a href="../ujpest.ics">Naptárfájl</a>');
-    expect(indexHtml([], { pages: [pages[0] ?? { slug: "", title: "" }], current: "ujpest" })).not.toContain(
-      "<select",
-    );
+    const single = indexHtml([], { pages: [pages[0] ?? { slug: "", title: "" }], current: "ujpest" });
+    expect(single).not.toContain("<select");
+    // Nothing for the script to do: no copy buttons without a site address, no switcher.
+    expect(single).not.toContain("<script>");
   });
 
   it("speaks the page's language", () => {

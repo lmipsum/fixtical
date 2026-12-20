@@ -15,6 +15,8 @@ export interface SourceContext {
 
 export interface Source {
   readonly name: string;
+  /** The environment variable holding its API key, for a source that needs one. */
+  readonly keyEnv?: string;
   /** Problems with a calendar's source-specific settings; empty when it is fine. */
   validate(calendar: CalendarConfig): string[];
   /** Finds the calendar's teams for the current season. `cached` is the previous result, reused while current. */
