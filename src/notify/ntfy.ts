@@ -14,6 +14,12 @@ export function isTopic(topic: string): boolean {
   return TOPIC_RE.test(topic);
 }
 
+/** The topic a setting names, or null; a full address pasted by mistake is cut back to the name. */
+export function parseTopic(setting: string): string | null {
+  const name = setting.replace(/^(?:https?:\/\/)?ntfy\.sh\//, "").replace(/\/+$/, "");
+  return isTopic(name) ? name : null;
+}
+
 /**
  * Pushes a message to an ntfy topic. The topic is a credential: it is never
  * logged or put into an error, and a failed push only returns false.

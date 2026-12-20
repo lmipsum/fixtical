@@ -9,3 +9,10 @@ export const SOURCES: ReadonlyMap<string, Source> = new Map([
   [mvlsz.name, mvlsz],
   [mrsz.name, mrsz],
 ]);
+
+/** The API keys of the sources that need one, by source name, from their environment variables. */
+export function sourceKeys(env: NodeJS.ProcessEnv): Record<string, string | undefined> {
+  const keys: Record<string, string | undefined> = {};
+  for (const source of SOURCES.values()) if (source.keyEnv) keys[source.name] = env[source.keyEnv]?.trim();
+  return keys;
+}

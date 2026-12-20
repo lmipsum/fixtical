@@ -28,26 +28,41 @@ export class Gist {
     this.fetchFn = fetchFn;
   }
 
-  private async call(method: "GET" | "PATCH", body?: string): Promise<unknown> {
+  /** A request whose failure, whatever its cause, is a GistError naming `what` and never the URL. */
+  private async request(what: string, url: string, init: RequestInit = {}): Promise<Response> {
     let response: Response;
     try {
-      response = await this.fetchFn(`${API}/${encodeURIComponent(this.id)}`, {
-        method,
-        headers: {
-          Authorization: `Bearer ${this.token}`,
-          Accept: "application/vnd.github+json",
-          "X-GitHub-Api-Version": "2022-11-28",
-          "User-Agent": "fixtical",
-          ...(body ? { "Content-Type": "application/json" } : {}),
-        },
-        ...(body ? { body } : {}),
-        signal: AbortSignal.timeout(30000),
-      });
+      response = await this.fetchFn(url, { ...init, signal: AbortSignal.timeout(30000) });
     } catch (e) {
-      throw new GistError(`gist ${method}: ${e instanceof Error ? e.name : "request failed"}`);
+      throw new GistError(`${what}: ${e instanceof Error ? e.name : "request failed"}`);
     }
-    if (!response.ok) throw new GistError(`gist ${method}: HTTP ${response.status}`);
-    return await response.json();
+    if (!response.ok) throw new GistError(`${what}: HTTP ${response.status}`);
+    return response;
+  }
+
+  /** The body of a response; one cut short or not JSON is a GistError too. */
+  private async read<T>(what: string, response: Response, body: (r: Response) => Promise<T>): Promise<T> {
+    try {
+      return await body(response);
+    } catch (e) {
+      throw new GistError(`${what}: ${e instanceof SyntaxError ? "not JSON" : "body unreadable"}`);
+    }
+  }
+
+  private async call(method: "GET" | "PATCH", body?: string): Promise<unknown> {
+    const what = `gist ${method}`;
+    const response = await this.request(what, `${API}/${encodeURIComponent(this.id)}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${this.token}`,
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "fixtical",
+        ...(body ? { "Content-Type": "application/json" } : {}),
+      },
+      ...(body ? { body } : {}),
+    });
+    return await this.read(what, response, (r) => r.json());
   }
 
   /** The gist's files by name. */
@@ -57,9 +72,8 @@ export class Gist {
     for (const [name, file] of Object.entries(data.files ?? {})) {
       // Large files come truncated; their raw URL serves the whole content.
       if (file.truncated && file.raw_url) {
-        const raw = await this.fetchFn(file.raw_url, { signal: AbortSignal.timeout(30000) });
-        if (!raw.ok) throw new GistError(`gist file: HTTP ${raw.status}`);
-        files.set(name, await raw.text());
+        const raw = await this.request("gist file", file.raw_url);
+        files.set(name, await this.read("gist file", raw, (r) => r.text()));
       } else {
         files.set(name, file.content ?? "");
       }

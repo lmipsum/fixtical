@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { parse as parseYaml } from "yaml";
 import { SOURCES } from "./sources/index.ts";
 import { LANGUAGE, LANGUAGES, type Language } from "./texts.ts";
-import { isRecord } from "./util.ts";
+import { COLOR_RE, isRecord, SLUG_RE } from "./util.ts";
 
 export const CATEGORIES = ["men", "women", "futsal", "women-futsal", "youth"] as const;
 export type Category = (typeof CATEGORIES)[number];
@@ -53,9 +53,6 @@ export class ConfigError extends Error {
   }
 }
 
-const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
-/** A colour setting: #rrggbb. */
-export const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const CALENDAR_KEYS = new Set([
   "source",
   "slug",

@@ -45,13 +45,10 @@ calendars:
 `);
     const now = new Date("2026-11-03T08:00:00Z");
     const { results, state } = await build(config, emptyState(), fakeClient(UJPEST_ROUTES).client, now);
-    const written = await writeDirectory(
-      dir,
-      results,
-      state,
-      { siteUrl: "https://x.example/f/" },
-      config.pages,
-    );
+    const written = await writeDirectory(dir, results, state, {
+      siteUrl: "https://x.example/f/",
+      pages: config.pages,
+    });
     expect(written).toEqual(
       expect.arrayContaining(["ujpest.ics", "copy.ics", "index.html", "main/index.html", "other/index.html"]),
     );

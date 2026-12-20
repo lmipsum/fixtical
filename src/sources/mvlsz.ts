@@ -5,6 +5,8 @@ import { localDate, localTime } from "../time.ts";
 import { competitionPattern, isCup, page } from "./common.ts";
 import type { Resolved, Source, SourceContext } from "./types.ts";
 
+const NAME = "mvlsz";
+const KEY_ENV = "FIXTICAL_MVLSZ_KEY";
 const API = "https://ivr.waterpolo.hu/api/public";
 const SITE = "https://www.waterpolo.hu";
 /** The zone the source's times are shown in; the instants themselves are UTC. */
@@ -46,8 +48,8 @@ type MvlszResolved = Resolved & {
 };
 
 async function api(ctx: SourceContext, path: string, what: string): Promise<unknown> {
-  const key = ctx.keys?.mvlsz;
-  if (!key) throw new SourceError("FIXTICAL_MVLSZ_KEY is not set");
+  const key = ctx.keys?.[NAME];
+  if (!key) throw new SourceError(`${KEY_ENV} is not set`);
   const body = await page(ctx, `${API}/${path}`, what, undefined, { "X-AUTH-API-KEY": key });
   try {
     return JSON.parse(body);
@@ -118,17 +120,18 @@ function list<T>(data: unknown, what: string): T[] {
 /** Every game of a competition, page by page. */
 async function games(ctx: SourceContext, competition: number): Promise<Game[]> {
   const all: Game[] = [];
-  for (let page = 1; page <= 20; page++) {
-    const path = `games?filter[competition_id]=${competition}&include=facility&per_page=500&page=${page}`;
+  for (let pageNumber = 1; pageNumber <= 20; pageNumber++) {
+    const path = `games?filter[competition_id]=${competition}&include=facility&per_page=500&page=${pageNumber}`;
     const data = await api(ctx, path, "games");
     all.push(...list<Game>(data, "games"));
-    if (page >= Number((data as { last_page?: unknown })?.last_page ?? 1)) break;
+    if (pageNumber >= Number((data as { last_page?: unknown })?.last_page ?? 1)) break;
   }
   return all;
 }
 
 export const mvlsz: Source = {
-  name: "mvlsz",
+  name: NAME,
+  keyEnv: KEY_ENV,
 
   validate(cal) {
     const problems: string[] = [];

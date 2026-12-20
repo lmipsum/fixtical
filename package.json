@@ -28,16 +28,16 @@
   "dependencies": {
     "css-select": "7.0.0",
     "domhandler": "6.0.1",
-    "domutils": "4.0.2",
+    "domutils": "4.1.2",
     "htmlparser2": "12.0.0",
     "yaml": "2.9.1"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.4",
-    "@types/node": "24.19.2",
-    "@vitest/coverage-v8": "5.1.0",
+    "@biomejs/biome": "2.6.10",
+    "@types/node": "24.19.5",
+    "@vitest/coverage-v8": "5.1.2",
     "esbuild": "0.28.2",
     "typescript": "7.0.2",
-    "vitest": "5.1.0"
+    "vitest": "5.1.2"
   }
 }
