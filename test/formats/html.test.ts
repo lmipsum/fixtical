@@ -105,7 +105,7 @@ describe("index page", () => {
     });
     // The switcher opens a page by the page's script, not by an inline handler.
     expect(html).toContain('<select aria-label="Oldal">');
-    expect(html).toContain("location.href = select.value;");
+    expect(html).toContain("if (page.origin === location.origin) location.assign(page.href);");
     expect(html).toContain('<option value="../ujpest/">Újpest</option>');
     expect(html).toContain('<option value="../bekescsaba/" selected>Békéscsaba</option>');
     expect(html).toContain(
