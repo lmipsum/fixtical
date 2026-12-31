@@ -3,7 +3,7 @@ import type { AnyNode, Element } from "domhandler";
 import { getAttributeValue, textContent } from "domutils";
 import { parseDocument } from "htmlparser2";
 import type { CalendarConfig } from "../config.ts";
-import { fold } from "../util.ts";
+import { fold } from "../text.ts";
 import type { SourceContext } from "./types.ts";
 
 /** A page's body, read once a build: later asks get it from `ctx.pages`. */

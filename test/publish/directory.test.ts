@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { build } from "../../src/build.ts";
 import { loadConfig } from "../../src/config.ts";
 import { contentDigest, writeDirectory } from "../../src/publish/directory.ts";
-import { emptyState, readState } from "../../src/state.ts";
+import { emptyState, readState } from "../../src/state/state.ts";
 import { fakeClient, UJPEST_ROUTES } from "../helpers.ts";
 
 describe("directory output", () => {

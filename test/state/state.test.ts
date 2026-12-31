@@ -1,14 +1,19 @@
-import { mkdtemp } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { emptyState, parseState, readState } from "../src/state.ts";
+import { emptyState, parseState, readState, StateError } from "../../src/state/state.ts";
 
 describe("state", () => {
-  it("starts afresh from unreadable state", () => {
+  it("starts afresh without a state", () => {
     expect(parseState(null)).toEqual(emptyState());
-    expect(parseState("{")).toEqual(emptyState());
-    expect(parseState('{"schema":2,"calendars":{}}')).toEqual(emptyState());
+    expect(parseState("")).toEqual(emptyState());
+  });
+
+  it("refuses a state it cannot read rather than drop the last fixtures", () => {
+    expect(() => parseState("{")).toThrow(new StateError("previous state: not JSON"));
+    expect(() => parseState('{"schema":2,"calendars":{}}')).toThrow(StateError);
+    expect(() => parseState("null")).toThrow(StateError);
   });
 
   it("keeps only the readable calendars", () => {
@@ -20,6 +25,15 @@ describe("state", () => {
 
   it("starts afresh without a state file", async () => {
     expect(await readState(await mkdtemp(join(tmpdir(), "fixtical-")))).toEqual(emptyState());
+  });
+
+  it("refuses a state file it cannot read", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "fixtical-"));
+    await writeFile(join(dir, "state.json"), "{");
+    await expect(readState(dir)).rejects.toThrow(StateError);
+    const unreadable = await mkdtemp(join(tmpdir(), "fixtical-"));
+    await mkdir(join(unreadable, "state.json"));
+    await expect(readState(unreadable)).rejects.toThrow(new StateError("previous state: EISDIR"));
   });
 
   it("keeps the producers' annotation files", () => {

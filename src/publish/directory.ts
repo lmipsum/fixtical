@@ -3,8 +3,8 @@ import { mkdir, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { CalendarResult } from "../build.ts";
 import type { PageConfig } from "../config.ts";
-import { type SiteOptions, sitePages } from "../formats/pages.ts";
-import { STATE_FILE, type State } from "../state.ts";
+import { type PagesOptions, sitePages } from "../formats/pages.ts";
+import { STATE_FILE, type State } from "../state/state.ts";
 
 /**
  * The calendars' published content without their generation times: equal
@@ -37,7 +37,7 @@ export async function writeDirectory(
   dir: string,
   results: readonly CalendarResult[],
   state: State,
-  site: SiteOptions = {},
+  site: PagesOptions = {},
 ): Promise<string[]> {
   await mkdir(dir, { recursive: true });
   const written: string[] = [];

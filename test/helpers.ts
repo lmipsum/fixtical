@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { Client } from "../src/http.ts";
-import type { Fixture } from "../src/model.ts";
+import type { Fixture } from "../src/fixture.ts";
+import { Client } from "../src/sources/client.ts";
 
 export function fixture(name: string): string {
   return readFileSync(join(import.meta.dirname, "fixtures", name), "utf8");

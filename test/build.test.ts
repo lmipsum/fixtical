@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { build, FETCH_EVERY_MS, fetchDue } from "../src/build.ts";
 import { loadConfig } from "../src/config.ts";
-import { emptyState } from "../src/state.ts";
+import { emptyState } from "../src/state/state.ts";
 import { fakeClient, fixture, UJPEST_ROUTES as ROUTES, type Route } from "./helpers.ts";
 
 const CONFIG = loadConfig("calendars:\n  - club: 14374\n    slug: ujpest\n");

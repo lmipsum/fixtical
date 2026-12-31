@@ -1,9 +1,8 @@
 import type { CalendarConfig } from "../config.ts";
-import { SourceError } from "../http.ts";
-import { byKickoff, type Fixture } from "../model.ts";
+import { byKickoff, type Fixture } from "../fixture.ts";
 import { localDate, localTime } from "../time.ts";
 import { competitionPattern, isCup, page } from "./common.ts";
-import type { Resolved, Source, SourceContext } from "./types.ts";
+import { type Resolved, type Source, type SourceContext, SourceError } from "./types.ts";
 
 const NAME = "mvlsz";
 const KEY_ENV = "FIXTICAL_MVLSZ_KEY";
@@ -12,6 +11,9 @@ const SITE = "https://www.waterpolo.hu";
 /** The zone the source's times are shown in; the instants themselves are UTC. */
 const ZONE = "Europe/Budapest";
 const GENDERS = { men: "male", women: "female" } as const;
+/** Games asked for in one request, and the requests one competition may take at most. */
+const PER_PAGE = 500;
+const MAX_PAGES = 20;
 
 interface CompetitionTeam {
   id: number;
@@ -76,14 +78,15 @@ export function pickTeams(entries: readonly CompetitionTeam[], cal: CalendarConf
   return { key: settingsKey(cal), season, teams };
 }
 
-function teamName(t: Game["homeCompetitionTeam"]): string {
+/** The name a game gives one of its teams: the short one when it has one. */
+function entryName(t: Game["homeCompetitionTeam"]): string {
   return (t?.short_name || t?.name || "").trim();
 }
 
 /** A game of one of the calendar's entries as a fixture. */
 export function toFixture(game: Game, competition: string): Fixture | null {
-  const home = teamName(game.homeCompetitionTeam);
-  const away = teamName(game.awayCompetitionTeam);
+  const home = entryName(game.homeCompetitionTeam);
+  const away = entryName(game.awayCompetitionTeam);
   if (!home || !away || !game.start_date_time) return null;
   const at = new Date(game.start_date_time);
   if (Number.isNaN(at.getTime())) return null;
@@ -120,8 +123,8 @@ function list<T>(data: unknown, what: string): T[] {
 /** Every game of a competition, page by page. */
 async function games(ctx: SourceContext, competition: number): Promise<Game[]> {
   const all: Game[] = [];
-  for (let pageNumber = 1; pageNumber <= 20; pageNumber++) {
-    const path = `games?filter[competition_id]=${competition}&include=facility&per_page=500&page=${pageNumber}`;
+  for (let pageNumber = 1; pageNumber <= MAX_PAGES; pageNumber++) {
+    const path = `games?filter[competition_id]=${competition}&include=facility&per_page=${PER_PAGE}&page=${pageNumber}`;
     const data = await api(ctx, path, "games");
     all.push(...list<Game>(data, "games"));
     if (pageNumber >= Number((data as { last_page?: unknown })?.last_page ?? 1)) break;

@@ -2,10 +2,11 @@ import type { Annotations } from "./annotations.ts";
 import { build, type CalendarResult } from "./build.ts";
 import type { Config } from "./config.ts";
 import { Geocoder } from "./geocode.ts";
-import type { Client, FetchLike } from "./http.ts";
+import type { FetchLike } from "./http.ts";
 import { contentDigest, writeDirectory } from "./publish/directory.ts";
+import type { Client } from "./sources/client.ts";
 import { sourceKeys } from "./sources/index.ts";
-import type { State } from "./state.ts";
+import type { State } from "./state/state.ts";
 
 /** The API keys a build can use: the geocoder's and the sources' by source name. */
 export interface Keys {

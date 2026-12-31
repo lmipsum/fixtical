@@ -1,5 +1,5 @@
 import { LANGUAGE, type Language, PAGE } from "../texts.ts";
-import { COLOR_RE } from "../util.ts";
+import { COLOR_RE } from "../values.ts";
 import { asset } from "./assets.ts";
 import { APPLE_ICON, COPY_ICON, GOOGLE_ICON } from "./icons.ts";
 
@@ -43,11 +43,14 @@ export function textOn(color: string): string {
   return luminance > 0.179 ? "#000" : "#fff";
 }
 
+/** A page of the site as the switcher links it. */
+type PageLink = { slug: string; title: string };
+
 export interface PageOptions {
   /** Address the page is published at; without it the page links the files only. */
   siteUrl?: string;
   /** The site's pages, for the switcher; none or one: no switcher. */
-  pages?: readonly { slug: string; title: string }[];
+  pages?: readonly PageLink[];
   /** The page shown, one of `pages`. */
   current?: string;
   /** The way from this page to the site's root, for relative links: "" or "../". */
@@ -145,12 +148,10 @@ function sectionsHtml(feeds: readonly FeedLink[], ctx: PageContext): string {
   return [...sections].map(([title, list], n) => sectionHtml(title, list, fold, n === 0, ctx)).join("\n");
 }
 
-type SitePage = { slug: string; title: string };
-
 /** A select that opens the chosen page, with links in its place without scripts; none for a single page. */
-function switcherHtml(pages: readonly SitePage[], current: SitePage | undefined, ctx: PageContext): string {
+function switcherHtml(pages: readonly PageLink[], current: PageLink | undefined, ctx: PageContext): string {
   if (pages.length < 2) return "";
-  const pageUrl = (p: SitePage) => `${ctx.root}${escapeHtml(p.slug)}/`;
+  const pageUrl = (p: PageLink) => `${ctx.root}${escapeHtml(p.slug)}/`;
   return [
     `  <p class="pages"><span class="picker"><select aria-label="${ctx.text.page}">`,
     ...pages.map(

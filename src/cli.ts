@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
 import { type Config, ConfigError, readConfig } from "./config.ts";
-import { Client, defaultFetch, type FetchLike } from "./http.ts";
+import { defaultFetch, type FetchLike } from "./http.ts";
 import { buildSite, readKeys } from "./site.ts";
-import { readState } from "./state.ts";
+import { Client } from "./sources/client.ts";
+import { readState, type State, StateError } from "./state/state.ts";
 
 const USAGE = `Usage: fixtical build [--config fixtical.yml] [--out public] [--state DIR]
 
@@ -45,8 +46,15 @@ export async function main(
     console.log(`Not configured: no ${values.config}.`);
     return 2;
   }
-  const stateDir = values.state ?? values.out;
-  const { results } = await buildSite(config, await readState(stateDir), client, new Date(), {
+  let state: State;
+  try {
+    state = await readState(values.state ?? values.out);
+  } catch (e) {
+    if (!(e instanceof StateError)) throw e;
+    console.error(e.message);
+    return 1;
+  }
+  const { results } = await buildSite(config, state, client, new Date(), {
     out: values.out,
     keys: readKeys(env),
     fetchFn,

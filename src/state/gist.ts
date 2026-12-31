@@ -1,6 +1,7 @@
 import { defaultFetch, type FetchLike } from "../http.ts";
 
 const API = "https://api.github.com/gists";
+const REQUEST_TIMEOUT_MS = 30000;
 
 /** A gist call failed. The message names the call and the HTTP status only, never the gist or the token. */
 export class GistError extends Error {
@@ -32,7 +33,7 @@ export class Gist {
   private async request(what: string, url: string, init: RequestInit = {}): Promise<Response> {
     let response: Response;
     try {
-      response = await this.fetchFn(url, { ...init, signal: AbortSignal.timeout(30000) });
+      response = await this.fetchFn(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
     } catch (e) {
       throw new GistError(`${what}: ${e instanceof Error ? e.name : "request failed"}`);
     }

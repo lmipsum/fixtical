@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { parse as parseYaml } from "yaml";
 import { SOURCES } from "./sources/index.ts";
 import { LANGUAGE, LANGUAGES, type Language } from "./texts.ts";
-import { COLOR_RE, isRecord, SLUG_RE } from "./util.ts";
+import { COLOR_RE, isRecord, SLUG_RE } from "./values.ts";
 
 export const CATEGORIES = ["men", "women", "futsal", "women-futsal", "youth"] as const;
 export type Category = (typeof CATEGORIES)[number];
@@ -103,6 +103,50 @@ function defaultSlug(
   return category === "men" ? `club-${club}` : `club-${club}-${category}`;
 }
 
+/** Readers of a mapping's optional fields: null when not set, a problem added when of the wrong kind. */
+function fieldReader(raw: Record<string, unknown>, where: string, problems: string[]) {
+  return {
+    str(key: string): string | null {
+      const value = raw[key];
+      if (value === undefined || value === null) return null;
+      if (typeof value !== "string" || !value.trim()) {
+        problems.push(`${where}.${key}: expected a non-empty string`);
+        return null;
+      }
+      return value.trim();
+    },
+    int(key: string): number | null {
+      const value = raw[key];
+      if (value === undefined || value === null) return null;
+      if (!Number.isInteger(value) || (value as number) < 0) {
+        problems.push(`${where}.${key}: expected a non-negative integer`);
+        return null;
+      }
+      return value as number;
+    },
+  };
+}
+
+/** The competitions a calendar includes: both without the setting. */
+function includeOf(value: unknown, where: string, problems: string[]): CalendarConfig["include"] {
+  if (value === undefined) return { league: true, cup: true };
+  if (!Array.isArray(value) || value.length === 0 || !value.every((x) => x === "league" || x === "cup")) {
+    problems.push(`${where}.include: a list of league and/or cup`);
+    return { league: true, cup: true };
+  }
+  return { league: value.includes("league"), cup: value.includes("cup") };
+}
+
+/** Adds a problem when the `competition` setting is not a regular expression. */
+function checkCompetition(competition: string | null, where: string, problems: string[]): void {
+  if (!competition) return;
+  try {
+    new RegExp(competition, "iu");
+  } catch {
+    problems.push(`${where}.competition: not a valid regular expression`);
+  }
+}
+
 /** A calendar's settings, and whether it is switched on. */
 function calendar(
   raw: unknown,
@@ -117,24 +161,7 @@ function calendar(
   for (const key of Object.keys(raw)) {
     if (!CALENDAR_KEYS.has(key)) problems.push(`${where}: unknown key "${key}"`);
   }
-  const str = (key: string): string | null => {
-    const value = raw[key];
-    if (value === undefined || value === null) return null;
-    if (typeof value !== "string" || !value.trim()) {
-      problems.push(`${where}.${key}: expected a non-empty string`);
-      return null;
-    }
-    return value.trim();
-  };
-  const int = (key: string): number | null => {
-    const value = raw[key];
-    if (value === undefined || value === null) return null;
-    if (!Number.isInteger(value) || (value as number) < 0) {
-      problems.push(`${where}.${key}: expected a non-negative integer`);
-      return null;
-    }
-    return value as number;
-  };
+  const { str, int } = fieldReader(raw, where, problems);
 
   const source = str("source") ?? "mlsz";
   if (!SOURCES.has(source)) problems.push(`${where}.source: one of ${[...SOURCES.keys()].join(", ")}`);
@@ -149,26 +176,10 @@ function calendar(
   if (!category) problems.push(`${where}.category: one of ${CATEGORIES.join(", ")}`);
 
   const competition = str("competition");
-  if (competition) {
-    try {
-      new RegExp(competition, "iu");
-    } catch {
-      problems.push(`${where}.competition: not a valid regular expression`);
-    }
-  }
-
+  checkCompetition(competition, where, problems);
   const color = str("color");
   if (color && !COLOR_RE.test(color)) problems.push(`${where}.color: expected #rrggbb`);
-
-  let include = { league: true, cup: true };
-  if (raw.include !== undefined) {
-    const list = raw.include;
-    if (!Array.isArray(list) || list.length === 0 || !list.every((x) => x === "league" || x === "cup")) {
-      problems.push(`${where}.include: a list of league and/or cup`);
-    } else {
-      include = { league: list.includes("league"), cup: list.includes("cup") };
-    }
-  }
+  const include = includeOf(raw.include, where, problems);
 
   const slug = str("slug") ?? defaultSlug(teamUrl, club, team, category ?? "men");
   if (!SLUG_RE.test(slug)) problems.push(`${where}.slug: lowercase letters, digits and dashes`);

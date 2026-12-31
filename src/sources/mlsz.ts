@@ -1,10 +1,9 @@
 import { hasAttrib, textContent } from "domutils";
 import type { CalendarConfig, Category } from "../config.ts";
-import { SourceError } from "../http.ts";
-import { byKickoff, type Fixture } from "../model.ts";
-import { fold } from "../util.ts";
+import { byKickoff, type Fixture } from "../fixture.ts";
+import { fold } from "../text.ts";
 import { all, attr, competitionPattern, dateTime, isCup, one, page, parse, text } from "./common.ts";
-import type { Resolved, Source, SourceContext } from "./types.ts";
+import { type Resolved, type Source, type SourceContext, SourceError } from "./types.ts";
 
 const SITE = "https://adatbank.mlsz.hu";
 const AJAX = "https://ada1bank.mlsz.hu/libs/ajax.php";

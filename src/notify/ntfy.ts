@@ -1,6 +1,7 @@
 import { defaultFetch, type FetchLike } from "../http.ts";
 
 const TOPIC_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const PUSH_TIMEOUT_MS = 15000;
 
 /** An HTTP header value: non-ASCII text as an RFC 2047 encoded word. */
 export function encodeHeader(text: string): string {
@@ -36,7 +37,7 @@ export async function sendNtfy(
       method: "POST",
       headers: { Title: encodeHeader(title), Tags: "calendar" },
       body: message,
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(PUSH_TIMEOUT_MS),
     });
     return response.ok;
   } catch {

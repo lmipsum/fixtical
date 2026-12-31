@@ -1,43 +1,19 @@
-import { appendFile } from "node:fs/promises";
 import { collectNotes } from "./annotations.ts";
 import { type CalendarResult, fetchDue } from "./build.ts";
 import { type Config, ConfigError, loadConfig, readConfig } from "./config.ts";
-import { Client, defaultFetch, type FetchLike } from "./http.ts";
+import { defaultFetch, type FetchLike } from "./http.ts";
 import { parseTopic, sendNtfy } from "./notify/ntfy.ts";
-import { Gist, GistError } from "./publish/gist.ts";
 import { buildSite, type Keys, readKeys } from "./site.ts";
-import { emptyState, parseState, readState, STATE_FILE, type State } from "./state.ts";
+import { Client } from "./sources/client.ts";
+import { Gist, GistError } from "./state/gist.ts";
+import { emptyState, parseState, readState, STATE_FILE, type State, StateError } from "./state/state.ts";
 import { NOTIFY } from "./texts.ts";
+import { addSummary, command, type Env, input, mask, setOutput } from "./workflow.ts";
 
-type Env = NodeJS.ProcessEnv;
+/** How long reading the published state may take. */
+const STATE_TIMEOUT_MS = 20000;
 
-function input(env: Env, name: string): string {
-  return (env[`INPUT_${name.toUpperCase()}`] ?? "").trim();
-}
-
-/** Workflow commands and files of GitHub Actions. */
-async function setOutput(env: Env, name: string, value: string): Promise<void> {
-  if (env.GITHUB_OUTPUT) await appendFile(env.GITHUB_OUTPUT, `${name}=${value}\n`);
-}
-
-async function addSummary(env: Env, markdown: string): Promise<void> {
-  if (env.GITHUB_STEP_SUMMARY) await appendFile(env.GITHUB_STEP_SUMMARY, `${markdown}\n`);
-}
-
-function command(name: string, message: string, title?: string): void {
-  const encode = (s: string) => s.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
-  const property = (s: string) => encode(s).replace(/:/g, "%3A").replace(/,/g, "%2C");
-  console.log(`::${name}${title ? ` title=${property(title)}` : ""}::${encode(message)}`);
-}
-
-/** Hides credentials, and every form of them the run could print, from the log. */
-function mask(...values: (string | undefined)[]): void {
-  for (const v of values) if (v) console.log(`::add-mask::${v}`);
-}
-
-/** The previous state could not be read: building without it would drop the last good fixtures. */
-class StateError extends Error {}
-
+/** The state the last build left: from the gist, else the published one, else the output directory. */
 async function previousState(
   gistFiles: Map<string, string> | null,
   stateUrl: string,
@@ -48,7 +24,7 @@ async function previousState(
   if (stateUrl) {
     let response: Response;
     try {
-      response = await fetchFn(stateUrl, { signal: AbortSignal.timeout(20000) });
+      response = await fetchFn(stateUrl, { signal: AbortSignal.timeout(STATE_TIMEOUT_MS) });
     } catch (e) {
       throw new StateError(`previous state: ${e instanceof Error ? e.name : "request failed"}`);
     }
@@ -141,6 +117,58 @@ async function report(env: Env, results: readonly CalendarResult[], changed: boo
 }
 
 /**
+ * Builds the calendars from the previous state and keeps the next one in the gist, when there is
+ * one. Returns the builds and whether the output changed.
+ */
+async function buildAndKeepState(
+  env: Env,
+  config: Config,
+  credentials: Credentials,
+  client: Client,
+  fetchFn: FetchLike,
+): Promise<{ results: CalendarResult[]; changed: boolean }> {
+  const out = input(env, "out") || "public";
+  const { token, gistId } = credentials;
+  const gist = token && gistId ? new Gist(token, gistId, fetchFn) : null;
+  const gistFiles = gist ? await gist.files() : null;
+  const state = await previousState(gistFiles, input(env, "state_url"), out, fetchFn);
+  const now = new Date();
+  const { annotations, notes, problems } = collectNotes(state.notes ?? {}, input(env, "dispatch"), now);
+  for (const problem of problems) command("warning", problem, "annotations");
+  // The sources are read every few hours, or when asked; in between the calendars are
+  // built from the fixtures read last, with the current annotations and links.
+  const fetch = input(env, "fetch") === "always" || fetchDue(state, now);
+  const { results, state: next } = await buildSite(config, state, client, now, {
+    out,
+    siteUrl: input(env, "site_url"),
+    annotations,
+    fetch,
+    keys: credentials.keys,
+    fetchFn,
+  });
+  // The gist keeps the state with the annotations, which the published one leaves out.
+  if (Object.keys(notes).length) next.notes = notes;
+  const stateText = `${JSON.stringify(next)}\n`;
+  if (gist && gistFiles?.get(STATE_FILE) !== stateText) await gist.update({ [STATE_FILE]: stateText });
+  // Reading the sources changes the state, which is published too.
+  return { results, changed: fetch || next.digest !== state.digest };
+}
+
+/** Tells the topic which calendars stopped or started updating, and sends the test notification when asked. */
+async function sendNotifications(
+  env: Env,
+  results: readonly CalendarResult[],
+  topic: string | null,
+  fetchFn: FetchLike,
+): Promise<void> {
+  if (topic) await notify(results, topic, fetchFn);
+  if (input(env, "notify_test") === "true") {
+    const sent = topic && (await sendNtfy(topic, "fixtical", NOTIFY.test, fetchFn));
+    command(sent ? "notice" : "warning", sent ? "Test notification sent." : "Test notification not sent.");
+  }
+}
+
+/**
  * The action: builds the configured calendars into `out` and, with a gist
  * token and id, keeps the state in that gist. Credentials come from the
  * environment (FIXTICAL_GIST_TOKEN, FIXTICAL_GIST_ID, FIXTICAL_NTFY_TOPIC).
@@ -152,50 +180,20 @@ export async function run(
 ): Promise<number> {
   const credentials = readCredentials(env);
   maskCredentials(credentials);
-  const { topic } = credentials;
-  if (credentials.topicSetting && !topic)
+  if (credentials.topicSetting && !credentials.topic)
     command("warning", "FIXTICAL_NTFY_TOPIC is not an ntfy topic name; notifications are off.");
 
   const loaded = await loadActionConfig(env);
   if (!loaded) return 1;
-  const { config } = loaded;
-  if (!config) {
+  if (!loaded.config) {
     await addSummary(env, `Not configured: add ${loaded.path} to build calendars.`);
     await setOutput(env, "configured", "false");
     return 0;
   }
 
-  const out = input(env, "out") || "public";
-  const { token, gistId } = credentials;
-  const gist = token && gistId ? new Gist(token, gistId, fetchFn) : null;
   try {
-    const gistFiles = gist ? await gist.files() : null;
-    const state = await previousState(gistFiles, input(env, "state_url"), out, fetchFn);
-    const now = new Date();
-    const { annotations, notes, problems } = collectNotes(state.notes ?? {}, input(env, "dispatch"), now);
-    for (const problem of problems) command("warning", problem, "annotations");
-    // The sources are read every few hours, or when asked; in between the calendars are
-    // built from the fixtures read last, with the current annotations and links.
-    const fetch = input(env, "fetch") === "always" || fetchDue(state, now);
-    const { results, state: next } = await buildSite(config, state, client, now, {
-      out,
-      siteUrl: input(env, "site_url"),
-      annotations,
-      fetch,
-      keys: credentials.keys,
-      fetchFn,
-    });
-    // Reading the sources changes the state, which is published too.
-    const changed = fetch || next.digest !== state.digest;
-    // The gist keeps the state with the annotations, which the published one leaves out.
-    if (Object.keys(notes).length) next.notes = notes;
-    const stateText = `${JSON.stringify(next)}\n`;
-    if (gist && gistFiles?.get(STATE_FILE) !== stateText) await gist.update({ [STATE_FILE]: stateText });
-    if (topic) await notify(results, topic, fetchFn);
-    if (input(env, "notify_test") === "true") {
-      const sent = topic && (await sendNtfy(topic, "fixtical", NOTIFY.test, fetchFn));
-      command(sent ? "notice" : "warning", sent ? "Test notification sent." : "Test notification not sent.");
-    }
+    const { results, changed } = await buildAndKeepState(env, loaded.config, credentials, client, fetchFn);
+    await sendNotifications(env, results, credentials.topic, fetchFn);
     return await report(env, results, changed);
   } catch (e) {
     if (!(e instanceof GistError || e instanceof StateError)) throw e;

@@ -1,4 +1,4 @@
-import { isRecord, SLUG_RE } from "./util.ts";
+import { isRecord, SLUG_RE } from "./values.ts";
 
 /** A link's name: one text, or one per language (`{"hu": ..., "en": ...}`). */
 export type Label = string | Record<string, string>;
@@ -20,6 +20,8 @@ export const ANNOTATIONS_MAX_AGE_MS = 24 * 3600 * 1000;
 const MAX_LINES = 5;
 const MAX_LINE_LENGTH = 200;
 const MAX_URL_LENGTH = 500;
+/** The largest annotation file a dispatch may carry, in characters of its JSON. */
+const MAX_NOTE_LENGTH = 65536;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const LANGUAGE_RE = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/;
 
@@ -111,8 +113,6 @@ export function addAnnotations(into: Annotations, text: string, now: Date, maxAg
   }
   return problems;
 }
-
-const MAX_NOTE_LENGTH = 65536;
 
 /** When an annotation file was written (its updated_at), or NaN. */
 export function updatedAt(text: string): number {
