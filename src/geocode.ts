@@ -27,6 +27,7 @@ const NOMINATIM_URL = "https://nominatim.openstreetmap.org/search";
 const NOMINATIM_AGENT = "fixtical (venue addresses, cached; https://github.com/lmipsum/fixtical)";
 const NOMINATIM_GAP_MS = 1100;
 const RETRY_AFTER_MS = 30 * 86400 * 1000;
+const LOOKUP_TIMEOUT_MS = 15000;
 /** New venues looked up in one build at most; the rest wait for the next build. */
 const MAX_LOOKUPS = 20;
 const GENERIC_WORDS = new Set(["uj", "labdarugo", "fc"]);
@@ -122,7 +123,7 @@ export class Geocoder {
 
   private async json(url: string, init: RequestInit): Promise<unknown> {
     try {
-      const response = await this.fetchFn(url, { ...init, signal: AbortSignal.timeout(15000) });
+      const response = await this.fetchFn(url, { ...init, signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS) });
       return response.ok ? await response.json() : null;
     } catch {
       return null;

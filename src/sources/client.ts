@@ -1,6 +1,9 @@
 import { defaultFetch, type FetchLike, sleep } from "../http.ts";
 import { SourceError } from "./types.ts";
 
+const DEFAULT_GAP_MS = 2000;
+const DEFAULT_TIMEOUT_MS = 20000;
+
 export interface ClientOptions {
   fetch?: FetchLike;
   sleep?: (ms: number) => Promise<void>;
@@ -28,8 +31,8 @@ export class Client {
     this.fetchFn = options.fetch ?? defaultFetch;
     this.sleep = options.sleep ?? sleep;
     this.now = options.now ?? Date.now;
-    this.minGapMs = options.minGapMs ?? 2000;
-    this.timeoutMs = options.timeoutMs ?? 20000;
+    this.minGapMs = options.minGapMs ?? DEFAULT_GAP_MS;
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.userAgent = options.userAgent ?? DEFAULT_USER_AGENT;
   }
 

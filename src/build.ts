@@ -1,9 +1,9 @@
-import type { Annotations } from "./annotations.ts";
+import type { Annotation, Annotations } from "./annotations.ts";
 import type { CalendarConfig, Config } from "./config.ts";
 import type { Fixture } from "./fixture.ts";
 import { buildIcs } from "./formats/ics.ts";
 import { buildJson, type JsonFeed } from "./formats/json.ts";
-import { foundPlaces, type Geocoder } from "./geocode.ts";
+import { foundPlaces, type Geocoder, type Place, type PlaceCache } from "./geocode.ts";
 import type { Client } from "./sources/client.ts";
 import { SOURCES } from "./sources/index.ts";
 import { type SourceContext, SourceError } from "./sources/types.ts";
@@ -94,6 +94,83 @@ async function refresh(
   }
 }
 
+/** A calendar after its source was read, or left alone: its state entry and what went wrong. */
+interface Refreshed {
+  cal: CalendarConfig;
+  previous: CalendarState | undefined;
+  fetched: boolean;
+  entry: CalendarState;
+  error: string | null;
+}
+
+/** Reads the calendars' sources; without `fetch` only the calendars never read. */
+async function refreshAll(
+  config: Config,
+  state: State,
+  ctx: SourceContext,
+  now: Date,
+  fetch: boolean,
+): Promise<Refreshed[]> {
+  const refreshed: Refreshed[] = [];
+  for (const cal of config.calendars) {
+    const previous = state.calendars[cal.slug];
+    const read = fetch || !previous;
+    const update = read ? await refresh(cal, previous, ctx, now) : { entry: previous, error: null };
+    refreshed.push({ cal, previous, fetched: read, ...update });
+  }
+  return refreshed;
+}
+
+/** The place cache with the venues of every calendar looked up at once: a shared venue is asked once. */
+async function lookupPlaces(
+  refreshed: readonly Refreshed[],
+  cache: PlaceCache,
+  geocoder: Geocoder | null | undefined,
+  now: Date,
+): Promise<PlaceCache> {
+  if (!geocoder) return cache;
+  const stadiums = new Map<string, string>();
+  for (const { entry } of refreshed)
+    for (const f of entry.fixtures) if (f.venue) stadiums.set(f.venue, f.home);
+  return await geocoder.lookup([...stadiums], cache, now);
+}
+
+/** A calendar's result: its feeds built from its fixtures, with its annotations and the places found. */
+function calendarResult(
+  { cal, previous, fetched, entry, error }: Refreshed,
+  config: Config,
+  now: Date,
+  annotations: ReadonlyMap<string, Annotation>,
+  places: ReadonlyMap<string, Place>,
+): CalendarResult {
+  const team = ownTeam(entry.fixtures);
+  const name = team ? teamName(team) : cal.slug;
+  const failingFor = entry.failingSince ? now.getTime() - Date.parse(entry.failingSince) : 0;
+  const meta = {
+    name,
+    color: cal.color,
+    timezone: TIMEZONE,
+    staleSince: failingFor >= STALE_AFTER_MS ? (entry.updatedAt ?? entry.failingSince) : null,
+    language: config.pages.find((p) => p.slug === cal.page)?.language,
+  };
+  const has = entry.fixtures.length > 0;
+  return {
+    slug: cal.slug,
+    name,
+    color: cal.color,
+    source: cal.source,
+    category: cal.category,
+    page: cal.page,
+    error,
+    wasFailing: !!previous?.failingSince,
+    fetched,
+    fixtures: entry.fixtures,
+    updatedAt: entry.updatedAt,
+    ics: has ? buildIcs(meta, entry.fixtures, now, { annotations, places }) : null,
+    json: has ? buildJson(cal.slug, name, TIMEZONE, team, entry.fixtures, now, places) : null,
+  };
+}
+
 /** Builds every calendar; a failing one keeps its last good fixtures, the others are unaffected. */
 export async function build(
   config: Config,
@@ -105,55 +182,15 @@ export async function build(
   // One page cache for every calendar: calendars of one club read its pages once.
   const ctx: SourceContext = { client, pages: new Map(), keys: options.keys };
   const fetch = options.fetch ?? true;
-  const refreshed = [];
-  for (const cal of config.calendars) {
-    const previous = state.calendars[cal.slug];
-    const read = fetch || !previous;
-    const update = read ? await refresh(cal, previous, ctx, now) : { entry: previous, error: null };
-    refreshed.push({ cal, previous, fetched: read, ...update });
-  }
-
-  // Venues of every calendar at once: a venue shared by calendars is looked up once.
-  const stadiums = new Map<string, string>();
-  for (const { entry } of refreshed)
-    for (const f of entry.fixtures) if (f.venue) stadiums.set(f.venue, f.home);
-  const placeCache = options.geocoder
-    ? await options.geocoder.lookup([...stadiums], state.places, now)
-    : state.places;
+  const refreshed = await refreshAll(config, state, ctx, now, fetch);
+  const placeCache = await lookupPlaces(refreshed, state.places, options.geocoder, now);
   const places = foundPlaces(placeCache);
 
   const fetchedAt = fetch ? now.toISOString() : state.fetchedAt;
   const next: State = { schema: 1, calendars: {}, places: placeCache, ...(fetchedAt ? { fetchedAt } : {}) };
-  const results: CalendarResult[] = [];
-  for (const { cal, previous, fetched, entry, error } of refreshed) {
-    next.calendars[cal.slug] = entry;
-    const team = ownTeam(entry.fixtures);
-    const name = team ? teamName(team) : cal.slug;
-    const failingFor = entry.failingSince ? now.getTime() - Date.parse(entry.failingSince) : 0;
-    const meta = {
-      name,
-      color: cal.color,
-      timezone: TIMEZONE,
-      staleSince: failingFor >= STALE_AFTER_MS ? (entry.updatedAt ?? entry.failingSince) : null,
-      language: config.pages.find((p) => p.slug === cal.page)?.language,
-    };
-    const extras = { annotations: options.annotations?.get(cal.slug) ?? new Map(), places };
-    const has = entry.fixtures.length > 0;
-    results.push({
-      slug: cal.slug,
-      name,
-      color: cal.color,
-      source: cal.source,
-      category: cal.category,
-      page: cal.page,
-      error,
-      wasFailing: !!previous?.failingSince,
-      fetched,
-      fixtures: entry.fixtures,
-      updatedAt: entry.updatedAt,
-      ics: has ? buildIcs(meta, entry.fixtures, now, extras) : null,
-      json: has ? buildJson(cal.slug, name, TIMEZONE, team, entry.fixtures, now, places) : null,
-    });
-  }
+  for (const { cal, entry } of refreshed) next.calendars[cal.slug] = entry;
+  const results = refreshed.map((r) =>
+    calendarResult(r, config, now, options.annotations?.get(r.cal.slug) ?? new Map(), places),
+  );
   return { results, state: next };
 }

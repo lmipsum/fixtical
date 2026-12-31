@@ -11,6 +11,9 @@ const SITE = "https://www.waterpolo.hu";
 /** The zone the source's times are shown in; the instants themselves are UTC. */
 const ZONE = "Europe/Budapest";
 const GENDERS = { men: "male", women: "female" } as const;
+/** Games asked for in one request, and the requests one competition may take at most. */
+const PER_PAGE = 500;
+const MAX_PAGES = 20;
 
 interface CompetitionTeam {
   id: number;
@@ -120,8 +123,8 @@ function list<T>(data: unknown, what: string): T[] {
 /** Every game of a competition, page by page. */
 async function games(ctx: SourceContext, competition: number): Promise<Game[]> {
   const all: Game[] = [];
-  for (let pageNumber = 1; pageNumber <= 20; pageNumber++) {
-    const path = `games?filter[competition_id]=${competition}&include=facility&per_page=500&page=${pageNumber}`;
+  for (let pageNumber = 1; pageNumber <= MAX_PAGES; pageNumber++) {
+    const path = `games?filter[competition_id]=${competition}&include=facility&per_page=${PER_PAGE}&page=${pageNumber}`;
     const data = await api(ctx, path, "games");
     all.push(...list<Game>(data, "games"));
     if (pageNumber >= Number((data as { last_page?: unknown })?.last_page ?? 1)) break;

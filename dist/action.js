@@ -7370,9 +7370,6 @@ var require_dist = __commonJS({
   }
 });
 
-// src/action.ts
-import { appendFile } from "node:fs/promises";
-
 // src/values.ts
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -7385,6 +7382,7 @@ var ANNOTATIONS_MAX_AGE_MS = 24 * 3600 * 1e3;
 var MAX_LINES = 5;
 var MAX_LINE_LENGTH = 200;
 var MAX_URL_LENGTH = 500;
+var MAX_NOTE_LENGTH = 65536;
 var DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 var LANGUAGE_RE = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/;
 function cleanLine(value) {
@@ -7458,7 +7456,6 @@ function addAnnotations(into, text2, now, maxAgeMs) {
   }
   return problems;
 }
-var MAX_NOTE_LENGTH = 65536;
 function updatedAt(text2) {
   try {
     const data = JSON.parse(text2);
@@ -7583,6 +7580,7 @@ var NOMINATIM_URL = "https://nominatim.openstreetmap.org/search";
 var NOMINATIM_AGENT = "fixtical (venue addresses, cached; https://github.com/lmipsum/fixtical)";
 var NOMINATIM_GAP_MS = 1100;
 var RETRY_AFTER_MS = 30 * 86400 * 1e3;
+var LOOKUP_TIMEOUT_MS = 15e3;
 var MAX_LOOKUPS = 20;
 var GENERIC_WORDS = /* @__PURE__ */ new Set(["uj", "labdarugo", "fc"]);
 function queries(venue, home) {
@@ -7650,7 +7648,7 @@ var Geocoder = class {
   }
   async json(url, init) {
     try {
-      const response = await this.fetchFn(url, { ...init, signal: AbortSignal.timeout(15e3) });
+      const response = await this.fetchFn(url, { ...init, signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS) });
       return response.ok ? await response.json() : null;
     } catch {
       return null;
@@ -13985,6 +13983,8 @@ var API = "https://ivr.waterpolo.hu/api/public";
 var SITE3 = "https://www.waterpolo.hu";
 var ZONE = "Europe/Budapest";
 var GENDERS = { men: "male", women: "female" };
+var PER_PAGE = 500;
+var MAX_PAGES = 20;
 async function api(ctx, path, what) {
   const key = ctx.keys?.[NAME];
   if (!key) throw new SourceError(`${KEY_ENV} is not set`);
@@ -14044,8 +14044,8 @@ function list(data, what) {
 }
 async function games(ctx, competition) {
   const all2 = [];
-  for (let pageNumber = 1; pageNumber <= 20; pageNumber++) {
-    const path = `games?filter[competition_id]=${competition}&include=facility&per_page=500&page=${pageNumber}`;
+  for (let pageNumber = 1; pageNumber <= MAX_PAGES; pageNumber++) {
+    const path = `games?filter[competition_id]=${competition}&include=facility&per_page=${PER_PAGE}&page=${pageNumber}`;
     const data = await api(ctx, path, "games");
     all2.push(...list(data, "games"));
     if (pageNumber >= Number(data?.last_page ?? 1)) break;
@@ -14132,9 +14132,7 @@ async function refresh(cal, previous, ctx, now) {
     return { entry: { ...entry, failingSince: entry.failingSince ?? now.toISOString() }, error };
   }
 }
-async function build(config, state, client, now, options = {}) {
-  const ctx = { client, pages: /* @__PURE__ */ new Map(), keys: options.keys };
-  const fetch3 = options.fetch ?? true;
+async function refreshAll(config, state, ctx, now, fetch3) {
   const refreshed = [];
   for (const cal of config.calendars) {
     const previous = state.calendars[cal.slug];
@@ -14142,44 +14140,55 @@ async function build(config, state, client, now, options = {}) {
     const update = read ? await refresh(cal, previous, ctx, now) : { entry: previous, error: null };
     refreshed.push({ cal, previous, fetched: read, ...update });
   }
+  return refreshed;
+}
+async function lookupPlaces(refreshed, cache, geocoder, now) {
+  if (!geocoder) return cache;
   const stadiums = /* @__PURE__ */ new Map();
   for (const { entry } of refreshed)
     for (const f of entry.fixtures) if (f.venue) stadiums.set(f.venue, f.home);
-  const placeCache = options.geocoder ? await options.geocoder.lookup([...stadiums], state.places, now) : state.places;
+  return await geocoder.lookup([...stadiums], cache, now);
+}
+function calendarResult({ cal, previous, fetched, entry, error }, config, now, annotations, places) {
+  const team = ownTeam(entry.fixtures);
+  const name = team ? teamName(team) : cal.slug;
+  const failingFor = entry.failingSince ? now.getTime() - Date.parse(entry.failingSince) : 0;
+  const meta = {
+    name,
+    color: cal.color,
+    timezone: TIMEZONE,
+    staleSince: failingFor >= STALE_AFTER_MS ? entry.updatedAt ?? entry.failingSince : null,
+    language: config.pages.find((p) => p.slug === cal.page)?.language
+  };
+  const has = entry.fixtures.length > 0;
+  return {
+    slug: cal.slug,
+    name,
+    color: cal.color,
+    source: cal.source,
+    category: cal.category,
+    page: cal.page,
+    error,
+    wasFailing: !!previous?.failingSince,
+    fetched,
+    fixtures: entry.fixtures,
+    updatedAt: entry.updatedAt,
+    ics: has ? buildIcs(meta, entry.fixtures, now, { annotations, places }) : null,
+    json: has ? buildJson(cal.slug, name, TIMEZONE, team, entry.fixtures, now, places) : null
+  };
+}
+async function build(config, state, client, now, options = {}) {
+  const ctx = { client, pages: /* @__PURE__ */ new Map(), keys: options.keys };
+  const fetch3 = options.fetch ?? true;
+  const refreshed = await refreshAll(config, state, ctx, now, fetch3);
+  const placeCache = await lookupPlaces(refreshed, state.places, options.geocoder, now);
   const places = foundPlaces(placeCache);
   const fetchedAt = fetch3 ? now.toISOString() : state.fetchedAt;
   const next = { schema: 1, calendars: {}, places: placeCache, ...fetchedAt ? { fetchedAt } : {} };
-  const results = [];
-  for (const { cal, previous, fetched, entry, error } of refreshed) {
-    next.calendars[cal.slug] = entry;
-    const team = ownTeam(entry.fixtures);
-    const name = team ? teamName(team) : cal.slug;
-    const failingFor = entry.failingSince ? now.getTime() - Date.parse(entry.failingSince) : 0;
-    const meta = {
-      name,
-      color: cal.color,
-      timezone: TIMEZONE,
-      staleSince: failingFor >= STALE_AFTER_MS ? entry.updatedAt ?? entry.failingSince : null,
-      language: config.pages.find((p) => p.slug === cal.page)?.language
-    };
-    const extras = { annotations: options.annotations?.get(cal.slug) ?? /* @__PURE__ */ new Map(), places };
-    const has = entry.fixtures.length > 0;
-    results.push({
-      slug: cal.slug,
-      name,
-      color: cal.color,
-      source: cal.source,
-      category: cal.category,
-      page: cal.page,
-      error,
-      wasFailing: !!previous?.failingSince,
-      fetched,
-      fixtures: entry.fixtures,
-      updatedAt: entry.updatedAt,
-      ics: has ? buildIcs(meta, entry.fixtures, now, extras) : null,
-      json: has ? buildJson(cal.slug, name, TIMEZONE, team, entry.fixtures, now, places) : null
-    });
-  }
+  for (const { cal, entry } of refreshed) next.calendars[cal.slug] = entry;
+  const results = refreshed.map(
+    (r) => calendarResult(r, config, now, options.annotations?.get(r.cal.slug) ?? /* @__PURE__ */ new Map(), places)
+  );
   return { results, state: next };
 }
 
@@ -14226,6 +14235,44 @@ function defaultSlug(teamUrl, club, team, category) {
     return team.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "team";
   return category === "men" ? `club-${club}` : `club-${club}-${category}`;
 }
+function fieldReader(raw, where, problems) {
+  return {
+    str(key) {
+      const value = raw[key];
+      if (value === void 0 || value === null) return null;
+      if (typeof value !== "string" || !value.trim()) {
+        problems.push(`${where}.${key}: expected a non-empty string`);
+        return null;
+      }
+      return value.trim();
+    },
+    int(key) {
+      const value = raw[key];
+      if (value === void 0 || value === null) return null;
+      if (!Number.isInteger(value) || value < 0) {
+        problems.push(`${where}.${key}: expected a non-negative integer`);
+        return null;
+      }
+      return value;
+    }
+  };
+}
+function includeOf(value, where, problems) {
+  if (value === void 0) return { league: true, cup: true };
+  if (!Array.isArray(value) || value.length === 0 || !value.every((x) => x === "league" || x === "cup")) {
+    problems.push(`${where}.include: a list of league and/or cup`);
+    return { league: true, cup: true };
+  }
+  return { league: value.includes("league"), cup: value.includes("cup") };
+}
+function checkCompetition(competition, where, problems) {
+  if (!competition) return;
+  try {
+    new RegExp(competition, "iu");
+  } catch {
+    problems.push(`${where}.competition: not a valid regular expression`);
+  }
+}
 function calendar(raw, where, problems) {
   if (!isRecord(raw)) {
     problems.push(`${where}: expected a mapping`);
@@ -14235,24 +14282,7 @@ function calendar(raw, where, problems) {
   for (const key of Object.keys(raw)) {
     if (!CALENDAR_KEYS.has(key)) problems.push(`${where}: unknown key "${key}"`);
   }
-  const str = (key) => {
-    const value = raw[key];
-    if (value === void 0 || value === null) return null;
-    if (typeof value !== "string" || !value.trim()) {
-      problems.push(`${where}.${key}: expected a non-empty string`);
-      return null;
-    }
-    return value.trim();
-  };
-  const int = (key) => {
-    const value = raw[key];
-    if (value === void 0 || value === null) return null;
-    if (!Number.isInteger(value) || value < 0) {
-      problems.push(`${where}.${key}: expected a non-negative integer`);
-      return null;
-    }
-    return value;
-  };
+  const { str, int } = fieldReader(raw, where, problems);
   const source = str("source") ?? "mlsz";
   if (!SOURCES.has(source)) problems.push(`${where}.source: one of ${[...SOURCES.keys()].join(", ")}`);
   const teamUrl = str("team_url");
@@ -14264,24 +14294,10 @@ function calendar(raw, where, problems) {
   const category = CATEGORIES.includes(categoryRaw) ? categoryRaw : null;
   if (!category) problems.push(`${where}.category: one of ${CATEGORIES.join(", ")}`);
   const competition = str("competition");
-  if (competition) {
-    try {
-      new RegExp(competition, "iu");
-    } catch {
-      problems.push(`${where}.competition: not a valid regular expression`);
-    }
-  }
+  checkCompetition(competition, where, problems);
   const color = str("color");
   if (color && !COLOR_RE.test(color)) problems.push(`${where}.color: expected #rrggbb`);
-  let include = { league: true, cup: true };
-  if (raw.include !== void 0) {
-    const list2 = raw.include;
-    if (!Array.isArray(list2) || list2.length === 0 || !list2.every((x) => x === "league" || x === "cup")) {
-      problems.push(`${where}.include: a list of league and/or cup`);
-    } else {
-      include = { league: list2.includes("league"), cup: list2.includes("cup") };
-    }
-  }
+  const include = includeOf(raw.include, where, problems);
   const slug = str("slug") ?? defaultSlug(teamUrl, club, team, category ?? "men");
   if (!SLUG_RE.test(slug)) problems.push(`${where}.slug: lowercase letters, digits and dashes`);
   if (problems.length > before || !category) return null;
@@ -14398,6 +14414,7 @@ async function readConfig(path) {
 
 // src/notify/ntfy.ts
 var TOPIC_RE = /^[A-Za-z0-9_-]{1,64}$/;
+var PUSH_TIMEOUT_MS = 15e3;
 function encodeHeader(text2) {
   const clean = text2.replace(/[\r\n]+/g, " ");
   return /^[\x20-\x7e]*$/.test(clean) ? clean : `=?UTF-8?B?${Buffer.from(clean, "utf8").toString("base64")}?=`;
@@ -14416,7 +14433,7 @@ async function sendNtfy(topic, title, message, fetchFn = defaultFetch) {
       method: "POST",
       headers: { Title: encodeHeader(title), Tags: "calendar" },
       body: message,
-      signal: AbortSignal.timeout(15e3)
+      signal: AbortSignal.timeout(PUSH_TIMEOUT_MS)
     });
     return response.ok;
   } catch {
@@ -14707,6 +14724,8 @@ async function buildSite(config, state, client, now, options) {
 }
 
 // src/sources/client.ts
+var DEFAULT_GAP_MS = 2e3;
+var DEFAULT_TIMEOUT_MS = 2e4;
 var DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0 Safari/537.36";
 var Client = class {
   fetchFn;
@@ -14720,8 +14739,8 @@ var Client = class {
     this.fetchFn = options.fetch ?? defaultFetch;
     this.sleep = options.sleep ?? sleep;
     this.now = options.now ?? Date.now;
-    this.minGapMs = options.minGapMs ?? 2e3;
-    this.timeoutMs = options.timeoutMs ?? 2e4;
+    this.minGapMs = options.minGapMs ?? DEFAULT_GAP_MS;
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.userAgent = options.userAgent ?? DEFAULT_USER_AGENT;
   }
   /** The body of a 2xx answer as text. `what` names the request in errors. */
@@ -14765,6 +14784,7 @@ var Client = class {
 
 // src/state/gist.ts
 var API2 = "https://api.github.com/gists";
+var REQUEST_TIMEOUT_MS = 3e4;
 var GistError = class extends Error {
   constructor(message) {
     super(message);
@@ -14784,7 +14804,7 @@ var Gist = class {
   async request(what, url, init = {}) {
     let response;
     try {
-      response = await this.fetchFn(url, { ...init, signal: AbortSignal.timeout(3e4) });
+      response = await this.fetchFn(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
     } catch (e) {
       throw new GistError(`${what}: ${e instanceof Error ? e.name : "request failed"}`);
     }
@@ -14834,7 +14854,8 @@ var Gist = class {
   }
 };
 
-// src/action.ts
+// src/workflow.ts
+import { appendFile } from "node:fs/promises";
 function input(env, name) {
   return (env[`INPUT_${name.toUpperCase()}`] ?? "").trim();
 }
@@ -14854,12 +14875,15 @@ function command(name, message, title) {
 function mask(...values) {
   for (const v of values) if (v) console.log(`::add-mask::${v}`);
 }
+
+// src/action.ts
+var STATE_TIMEOUT_MS = 2e4;
 async function previousState(gistFiles, stateUrl, out, fetchFn) {
   if (gistFiles) return parseState(gistFiles.get(STATE_FILE) ?? null);
   if (stateUrl) {
     let response;
     try {
-      response = await fetchFn(stateUrl, { signal: AbortSignal.timeout(2e4) });
+      response = await fetchFn(stateUrl, { signal: AbortSignal.timeout(STATE_TIMEOUT_MS) });
     } catch (e) {
       throw new StateError(`previous state: ${e instanceof Error ? e.name : "request failed"}`);
     }
@@ -14920,48 +14944,52 @@ async function report(env, results, changed) {
   await setOutput(env, "changed", String(changed));
   return results.some((r) => !r.ics) ? 1 : 0;
 }
+async function buildAndKeepState(env, config, credentials, client, fetchFn) {
+  const out = input(env, "out") || "public";
+  const { token, gistId } = credentials;
+  const gist = token && gistId ? new Gist(token, gistId, fetchFn) : null;
+  const gistFiles = gist ? await gist.files() : null;
+  const state = await previousState(gistFiles, input(env, "state_url"), out, fetchFn);
+  const now = /* @__PURE__ */ new Date();
+  const { annotations, notes, problems } = collectNotes(state.notes ?? {}, input(env, "dispatch"), now);
+  for (const problem of problems) command("warning", problem, "annotations");
+  const fetch3 = input(env, "fetch") === "always" || fetchDue(state, now);
+  const { results, state: next } = await buildSite(config, state, client, now, {
+    out,
+    siteUrl: input(env, "site_url"),
+    annotations,
+    fetch: fetch3,
+    keys: credentials.keys,
+    fetchFn
+  });
+  if (Object.keys(notes).length) next.notes = notes;
+  const stateText = `${JSON.stringify(next)}
+`;
+  if (gist && gistFiles?.get(STATE_FILE) !== stateText) await gist.update({ [STATE_FILE]: stateText });
+  return { results, changed: fetch3 || next.digest !== state.digest };
+}
+async function sendNotifications(env, results, topic, fetchFn) {
+  if (topic) await notify(results, topic, fetchFn);
+  if (input(env, "notify_test") === "true") {
+    const sent = topic && await sendNtfy(topic, "fixtical", NOTIFY.test, fetchFn);
+    command(sent ? "notice" : "warning", sent ? "Test notification sent." : "Test notification not sent.");
+  }
+}
 async function run(env = process.env, client = new Client(), fetchFn = defaultFetch) {
   const credentials = readCredentials(env);
   maskCredentials(credentials);
-  const { topic } = credentials;
-  if (credentials.topicSetting && !topic)
+  if (credentials.topicSetting && !credentials.topic)
     command("warning", "FIXTICAL_NTFY_TOPIC is not an ntfy topic name; notifications are off.");
   const loaded = await loadActionConfig(env);
   if (!loaded) return 1;
-  const { config } = loaded;
-  if (!config) {
+  if (!loaded.config) {
     await addSummary(env, `Not configured: add ${loaded.path} to build calendars.`);
     await setOutput(env, "configured", "false");
     return 0;
   }
-  const out = input(env, "out") || "public";
-  const { token, gistId } = credentials;
-  const gist = token && gistId ? new Gist(token, gistId, fetchFn) : null;
   try {
-    const gistFiles = gist ? await gist.files() : null;
-    const state = await previousState(gistFiles, input(env, "state_url"), out, fetchFn);
-    const now = /* @__PURE__ */ new Date();
-    const { annotations, notes, problems } = collectNotes(state.notes ?? {}, input(env, "dispatch"), now);
-    for (const problem of problems) command("warning", problem, "annotations");
-    const fetch3 = input(env, "fetch") === "always" || fetchDue(state, now);
-    const { results, state: next } = await buildSite(config, state, client, now, {
-      out,
-      siteUrl: input(env, "site_url"),
-      annotations,
-      fetch: fetch3,
-      keys: credentials.keys,
-      fetchFn
-    });
-    const changed = fetch3 || next.digest !== state.digest;
-    if (Object.keys(notes).length) next.notes = notes;
-    const stateText = `${JSON.stringify(next)}
-`;
-    if (gist && gistFiles?.get(STATE_FILE) !== stateText) await gist.update({ [STATE_FILE]: stateText });
-    if (topic) await notify(results, topic, fetchFn);
-    if (input(env, "notify_test") === "true") {
-      const sent = topic && await sendNtfy(topic, "fixtical", NOTIFY.test, fetchFn);
-      command(sent ? "notice" : "warning", sent ? "Test notification sent." : "Test notification not sent.");
-    }
+    const { results, changed } = await buildAndKeepState(env, loaded.config, credentials, client, fetchFn);
+    await sendNotifications(env, results, credentials.topic, fetchFn);
     return await report(env, results, changed);
   } catch (e) {
     if (!(e instanceof GistError || e instanceof StateError)) throw e;
