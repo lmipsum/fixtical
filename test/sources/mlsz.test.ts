@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import type { CalendarConfig } from "../../src/config.ts";
-import { SourceError } from "../../src/http.ts";
 import {
   categoryOf,
   clubOf,
@@ -13,6 +12,7 @@ import {
   parseTeamUrl,
   teamPageUrl,
 } from "../../src/sources/mlsz.ts";
+import { SourceError } from "../../src/sources/types.ts";
 import { fakeClient, fixture, type Route, teamPage } from "../helpers.ts";
 
 const home = fixture("mlsz/home.html");

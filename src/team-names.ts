@@ -1,4 +1,4 @@
-import type { Fixture } from "./model.ts";
+import type { Fixture } from "./fixture.ts";
 
 const SEPARATORS = /([\s\-–]+)/;
 const VOWEL = /[AEIOUÁÉÍÓÖŐÚÜŰ]/;

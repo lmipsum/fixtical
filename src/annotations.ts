@@ -1,4 +1,4 @@
-import { isRecord, SLUG_RE } from "./util.ts";
+import { isRecord, SLUG_RE } from "./values.ts";
 
 /** A link's name: one text, or one per language (`{"hu": ..., "en": ...}`). */
 export type Label = string | Record<string, string>;

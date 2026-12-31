@@ -1,11 +1,10 @@
 import type { Element } from "domhandler";
 import { getAttributeValue, textContent } from "domutils";
 import type { CalendarConfig } from "../config.ts";
-import { SourceError } from "../http.ts";
-import { byKickoff, type Fixture } from "../model.ts";
+import { byKickoff, type Fixture } from "../fixture.ts";
 import { teamName } from "../team-names.ts";
 import { all, competitionPattern, dateTime, isCup, one, page, parse, type Root, text } from "./common.ts";
-import type { Resolved, Source } from "./types.ts";
+import { type Resolved, type Source, SourceError } from "./types.ts";
 
 const SITE = "https://hvf-web.dataproject.com";
 const GENDER_WORDS = { men: "Férfi", women: "Női" } as const;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Gist, GistError } from "../../src/publish/gist.ts";
+import { Gist, GistError } from "../../src/state/gist.ts";
 
 function api(answers: Record<string, () => Response>) {
   const calls: { url: string; init: RequestInit }[] = [];

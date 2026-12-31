@@ -9441,83 +9441,6 @@ function prepend(element, previous) {
   element.prev = previous;
 }
 
-// src/util.ts
-function fold(text2) {
-  return text2.normalize("NFD").replace(new RegExp("\\p{M}", "gu"), "").toLowerCase();
-}
-function isRecord(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-var SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
-var COLOR_RE = /^#[0-9a-fA-F]{6}$/;
-
-// src/http.ts
-var SourceError = class extends Error {
-  constructor(message) {
-    super(message);
-    this.name = "SourceError";
-  }
-};
-var defaultFetch = (url, init) => fetch(url, init);
-var DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0 Safari/537.36";
-var Client = class {
-  fetchFn;
-  sleep;
-  now;
-  minGapMs;
-  timeoutMs;
-  userAgent;
-  last = /* @__PURE__ */ new Map();
-  constructor(options = {}) {
-    this.fetchFn = options.fetch ?? defaultFetch;
-    this.sleep = options.sleep ?? sleep;
-    this.now = options.now ?? Date.now;
-    this.minGapMs = options.minGapMs ?? 2e3;
-    this.timeoutMs = options.timeoutMs ?? 2e4;
-    this.userAgent = options.userAgent ?? DEFAULT_USER_AGENT;
-  }
-  /** The body of a 2xx answer as text. `what` names the request in errors. */
-  async text(url, what, form, extraHeaders = {}) {
-    const headers = {
-      "User-Agent": this.userAgent,
-      "Accept-Language": "hu",
-      ...extraHeaders
-    };
-    const init = { headers };
-    if (form) {
-      init.method = "POST";
-      headers["Content-Type"] = "application/x-www-form-urlencoded";
-      headers["X-Requested-With"] = "XMLHttpRequest";
-      init.body = new URLSearchParams(form).toString();
-    }
-    let response;
-    try {
-      response = await this.send(url, init).catch((e) => {
-        if (e instanceof Error && e.name === "TimeoutError") throw e;
-        return this.send(url, init);
-      });
-    } catch (e) {
-      throw new SourceError(`${what}: ${e instanceof Error ? e.name : "request failed"}`);
-    }
-    if (!response.ok) throw new SourceError(`${what}: HTTP ${response.status}`);
-    return await response.text();
-  }
-  /** One request, after the gap its host is due. */
-  async send(url, init) {
-    const host = new URL(url).host;
-    const wait = (this.last.get(host) ?? Number.NEGATIVE_INFINITY) + this.minGapMs - this.now();
-    if (wait > 0) await this.sleep(wait);
-    try {
-      return await this.fetchFn(url, { ...init, signal: AbortSignal.timeout(this.timeoutMs) });
-    } finally {
-      this.last.set(host, this.now());
-    }
-  }
-};
-
 // src/time.ts
 var TIMEZONE = "Europe/Budapest";
 var DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -9577,12 +9500,17 @@ function localTime(at, timeZone) {
   }).format(at);
 }
 
-// src/model.ts
+// src/fixture.ts
 function kickoff(f, timezone) {
   return f.time ? zonedToUtc(f.date, f.time, timezone) : null;
 }
 function byKickoff(a, b) {
   return a.date.localeCompare(b.date) || (a.time ?? "").localeCompare(b.time ?? "") || a.id.localeCompare(b.id);
+}
+
+// src/text.ts
+function fold(text2) {
+  return text2.normalize("NFD").replace(new RegExp("\\p{M}", "gu"), "").toLowerCase();
 }
 
 // node_modules/boolbase/dist/index.js
@@ -13294,6 +13222,14 @@ function competitionPattern(cal) {
   return cal.competition ? new RegExp(cal.competition, "iu") : null;
 }
 
+// src/sources/types.ts
+var SourceError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "SourceError";
+  }
+};
+
 // src/sources/mlsz.ts
 var SITE = "https://adatbank.mlsz.hu";
 var AJAX = "https://ada1bank.mlsz.hu/libs/ajax.php";
@@ -13612,12 +13548,12 @@ function pickTeams(entries, cal) {
   const teams = fits.filter((e) => e.season_id === season).sort((a, b) => Number(isCup(a.competition?.name ?? "")) - Number(isCup(b.competition?.name ?? ""))).map((e) => ({ entry: e.id, competition: e.competition?.id ?? 0, name: e.competition?.name ?? "" }));
   return { key: settingsKey3(cal), season, teams };
 }
-function teamName2(t) {
+function entryName(t) {
   return (t?.short_name || t?.name || "").trim();
 }
 function toFixture(game, competition) {
-  const home = teamName2(game.homeCompetitionTeam);
-  const away = teamName2(game.awayCompetitionTeam);
+  const home = entryName(game.homeCompetitionTeam);
+  const away = entryName(game.awayCompetitionTeam);
   if (!home || !away || !game.start_date_time) return null;
   const at = new Date(game.start_date_time);
   if (Number.isNaN(at.getTime())) return null;
@@ -13750,6 +13686,13 @@ var PAGE = {
     }
   }
 };
+
+// src/values.ts
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+var SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+var COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 
 // src/config.ts
 var CATEGORIES = ["men", "women", "futsal", "women-futsal", "youth"];
@@ -13960,6 +13903,12 @@ async function readConfig(path) {
     return null;
   }
   return loadConfig(yaml);
+}
+
+// src/http.ts
+var defaultFetch = (url, init) => fetch(url, init);
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 // src/annotations.ts
@@ -14497,7 +14446,7 @@ function sitePages(calendars, options = {}) {
   ];
 }
 
-// src/state.ts
+// src/state/state.ts
 import { readFile as readFile2 } from "node:fs/promises";
 import { join } from "node:path";
 var STATE_FILE = "state.json";
@@ -14611,6 +14560,63 @@ async function buildSite(config, state, client, now, options) {
   await writeDirectory(options.out, results, next, { siteUrl: options.siteUrl, pages: config.pages });
   return { results, state: next };
 }
+
+// src/sources/client.ts
+var DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0 Safari/537.36";
+var Client = class {
+  fetchFn;
+  sleep;
+  now;
+  minGapMs;
+  timeoutMs;
+  userAgent;
+  last = /* @__PURE__ */ new Map();
+  constructor(options = {}) {
+    this.fetchFn = options.fetch ?? defaultFetch;
+    this.sleep = options.sleep ?? sleep;
+    this.now = options.now ?? Date.now;
+    this.minGapMs = options.minGapMs ?? 2e3;
+    this.timeoutMs = options.timeoutMs ?? 2e4;
+    this.userAgent = options.userAgent ?? DEFAULT_USER_AGENT;
+  }
+  /** The body of a 2xx answer as text. `what` names the request in errors. */
+  async text(url, what, form, extraHeaders = {}) {
+    const headers = {
+      "User-Agent": this.userAgent,
+      "Accept-Language": "hu",
+      ...extraHeaders
+    };
+    const init = { headers };
+    if (form) {
+      init.method = "POST";
+      headers["Content-Type"] = "application/x-www-form-urlencoded";
+      headers["X-Requested-With"] = "XMLHttpRequest";
+      init.body = new URLSearchParams(form).toString();
+    }
+    let response;
+    try {
+      response = await this.send(url, init).catch((e) => {
+        if (e instanceof Error && e.name === "TimeoutError") throw e;
+        return this.send(url, init);
+      });
+    } catch (e) {
+      throw new SourceError(`${what}: ${e instanceof Error ? e.name : "request failed"}`);
+    }
+    if (!response.ok) throw new SourceError(`${what}: HTTP ${response.status}`);
+    return await response.text();
+  }
+  /** One request, after the gap its host is due. */
+  async send(url, init) {
+    const host = new URL(url).host;
+    const wait = (this.last.get(host) ?? Number.NEGATIVE_INFINITY) + this.minGapMs - this.now();
+    if (wait > 0) await this.sleep(wait);
+    try {
+      return await this.fetchFn(url, { ...init, signal: AbortSignal.timeout(this.timeoutMs) });
+    } finally {
+      this.last.set(host, this.now());
+    }
+  }
+};
 
 // src/cli.ts
 var USAGE = `Usage: fixtical build [--config fixtical.yml] [--out public] [--state DIR]

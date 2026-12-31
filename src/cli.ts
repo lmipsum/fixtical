@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
 import { type Config, ConfigError, readConfig } from "./config.ts";
-import { Client, defaultFetch, type FetchLike } from "./http.ts";
+import { defaultFetch, type FetchLike } from "./http.ts";
 import { buildSite, readKeys } from "./site.ts";
-import { readState, type State, StateError } from "./state.ts";
+import { Client } from "./sources/client.ts";
+import { readState, type State, StateError } from "./state/state.ts";
 
 const USAGE = `Usage: fixtical build [--config fixtical.yml] [--out public] [--state DIR]
 

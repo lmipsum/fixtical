@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { CalendarConfig } from "../../src/config.ts";
-import { Client, SourceError } from "../../src/http.ts";
+import { Client } from "../../src/sources/client.ts";
 import { mvlsz, pickTeams, toFixture } from "../../src/sources/mvlsz.ts";
+import { SourceError } from "../../src/sources/types.ts";
 import { fakeClient, fixture, type Route } from "../helpers.ts";
 
 const club = fixture("mvlsz/club.json");

@@ -1,6 +1,6 @@
 import { type Annotation, labelIn } from "../annotations.ts";
+import { type Fixture, kickoff } from "../fixture.ts";
 import { type Place, placeAddress } from "../geocode.ts";
-import { type Fixture, kickoff } from "../model.ts";
 import { teamName } from "../team-names.ts";
 import { FEED, LANGUAGE, type Language } from "../texts.ts";
 import { addDays, localDate } from "../time.ts";

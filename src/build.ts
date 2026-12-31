@@ -1,13 +1,13 @@
 import type { Annotations } from "./annotations.ts";
 import type { CalendarConfig, Config } from "./config.ts";
+import type { Fixture } from "./fixture.ts";
 import { buildIcs } from "./formats/ics.ts";
 import { buildJson, type JsonFeed } from "./formats/json.ts";
 import { foundPlaces, type Geocoder } from "./geocode.ts";
-import { type Client, SourceError } from "./http.ts";
-import type { Fixture } from "./model.ts";
+import type { Client } from "./sources/client.ts";
 import { SOURCES } from "./sources/index.ts";
-import type { SourceContext } from "./sources/types.ts";
-import type { CalendarState, State } from "./state.ts";
+import { type SourceContext, SourceError } from "./sources/types.ts";
+import type { CalendarState, State } from "./state/state.ts";
 import { ownTeam, teamName } from "./team-names.ts";
 import { TIMEZONE } from "./time.ts";
 

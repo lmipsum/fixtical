@@ -1,4 +1,4 @@
-import type { Language } from "../texts.ts";
+import type { PageConfig } from "../config.ts";
 import { competitionsOf, type FeedLink, indexHtml } from "./html.ts";
 
 /** A calendar as the pages list it: published ones only. */
@@ -9,18 +9,10 @@ export interface PageFeed extends FeedLink {
   ics: string | null;
 }
 
-/** A page of the site, as configured. */
-export interface SitePage {
-  slug: string;
-  title: string;
-  isDefault: boolean;
-  language: Language;
-}
-
-export interface SiteOptions {
+export interface PagesOptions {
   /** Address the site is published at; without it the pages link the files only. */
   siteUrl?: string;
-  pages?: readonly SitePage[];
+  pages?: readonly PageConfig[];
 }
 
 /**
@@ -29,14 +21,14 @@ export interface SiteOptions {
  */
 export function sitePages(
   calendars: readonly PageFeed[],
-  options: SiteOptions = {},
+  options: PagesOptions = {},
 ): { path: string; html: string }[] {
   const feeds = calendars
     .filter((c) => c.ics)
     .map((c) => ({ ...c, competitions: competitionsOf(c.fixtures) }));
   const pages = options.pages ?? [];
   const site = { siteUrl: options.siteUrl };
-  const pageHtml = (page: SitePage, root: string) =>
+  const pageHtml = (page: PageConfig, root: string) =>
     indexHtml(
       feeds.filter((f) => f.page === page.slug),
       { ...site, pages, current: page.slug, root, language: page.language },

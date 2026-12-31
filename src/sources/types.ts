@@ -1,6 +1,14 @@
 import type { CalendarConfig } from "../config.ts";
-import type { Client } from "../http.ts";
-import type { Fixture } from "../model.ts";
+import type { Fixture } from "../fixture.ts";
+import type { Client } from "./client.ts";
+
+/** A source could not be read. The message names what failed, never a credential. */
+export class SourceError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SourceError";
+  }
+}
 
 /** What a source keeps between builds (e.g. this season's team ids); JSON-serialisable. */
 export type Resolved = Record<string, unknown>;

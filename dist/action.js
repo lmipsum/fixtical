@@ -7373,15 +7373,9 @@ var require_dist = __commonJS({
 // src/action.ts
 import { appendFile } from "node:fs/promises";
 
-// src/util.ts
-function fold(text2) {
-  return text2.normalize("NFD").replace(new RegExp("\\p{M}", "gu"), "").toLowerCase();
-}
+// src/values.ts
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 var SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 var COLOR_RE = /^#[0-9a-fA-F]{6}$/;
@@ -7505,69 +7499,83 @@ function collectNotes(kept, dispatch, now) {
   return { annotations, notes, problems };
 }
 
+// src/time.ts
+var TIMEZONE = "Europe/Budapest";
+var DATE_RE2 = /^(\d{4})-(\d{2})-(\d{2})$/;
+var TIME_RE = /^(\d{2}):(\d{2})$/;
+function parts(re, text2, what) {
+  const m = re.exec(text2);
+  if (!m) throw new Error(`invalid ${what}: ${text2}`);
+  return m.slice(1).map(Number);
+}
+function offsetMs(ts, timeZone) {
+  const fields = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    hourCycle: "h23",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit"
+  }).formatToParts(new Date(ts));
+  const get = (type) => Number(fields.find((f) => f.type === type)?.value);
+  const local = Date.UTC(
+    get("year"),
+    get("month") - 1,
+    get("day"),
+    get("hour"),
+    get("minute"),
+    get("second")
+  );
+  return local - ts;
+}
+function zonedToUtc(date, time, timeZone) {
+  const [y = 0, mo = 1, d = 1] = parts(DATE_RE2, date, "date");
+  const [h = 0, mi = 0] = parts(TIME_RE, time, "time");
+  const wall = Date.UTC(y, mo - 1, d, h, mi);
+  const first = wall - offsetMs(wall, timeZone);
+  return new Date(wall - offsetMs(first, timeZone));
+}
+function addDays(date, days) {
+  const [y = 0, mo = 1, d = 1] = parts(DATE_RE2, date, "date");
+  return new Date(Date.UTC(y, mo - 1, d + days)).toISOString().slice(0, 10);
+}
+function localDate(at, timeZone) {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).format(at);
+}
+function localTime(at, timeZone) {
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone,
+    hourCycle: "h23",
+    hour: "2-digit",
+    minute: "2-digit"
+  }).format(at);
+}
+
+// src/fixture.ts
+function kickoff(f, timezone) {
+  return f.time ? zonedToUtc(f.date, f.time, timezone) : null;
+}
+function byKickoff(a, b) {
+  return a.date.localeCompare(b.date) || (a.time ?? "").localeCompare(b.time ?? "") || a.id.localeCompare(b.id);
+}
+
 // src/http.ts
-var SourceError = class extends Error {
-  constructor(message) {
-    super(message);
-    this.name = "SourceError";
-  }
-};
 var defaultFetch = (url, init) => fetch(url, init);
-var DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0 Safari/537.36";
-var Client = class {
-  fetchFn;
-  sleep;
-  now;
-  minGapMs;
-  timeoutMs;
-  userAgent;
-  last = /* @__PURE__ */ new Map();
-  constructor(options = {}) {
-    this.fetchFn = options.fetch ?? defaultFetch;
-    this.sleep = options.sleep ?? sleep;
-    this.now = options.now ?? Date.now;
-    this.minGapMs = options.minGapMs ?? 2e3;
-    this.timeoutMs = options.timeoutMs ?? 2e4;
-    this.userAgent = options.userAgent ?? DEFAULT_USER_AGENT;
-  }
-  /** The body of a 2xx answer as text. `what` names the request in errors. */
-  async text(url, what, form, extraHeaders = {}) {
-    const headers = {
-      "User-Agent": this.userAgent,
-      "Accept-Language": "hu",
-      ...extraHeaders
-    };
-    const init = { headers };
-    if (form) {
-      init.method = "POST";
-      headers["Content-Type"] = "application/x-www-form-urlencoded";
-      headers["X-Requested-With"] = "XMLHttpRequest";
-      init.body = new URLSearchParams(form).toString();
-    }
-    let response;
-    try {
-      response = await this.send(url, init).catch((e) => {
-        if (e instanceof Error && e.name === "TimeoutError") throw e;
-        return this.send(url, init);
-      });
-    } catch (e) {
-      throw new SourceError(`${what}: ${e instanceof Error ? e.name : "request failed"}`);
-    }
-    if (!response.ok) throw new SourceError(`${what}: HTTP ${response.status}`);
-    return await response.text();
-  }
-  /** One request, after the gap its host is due. */
-  async send(url, init) {
-    const host = new URL(url).host;
-    const wait = (this.last.get(host) ?? Number.NEGATIVE_INFINITY) + this.minGapMs - this.now();
-    if (wait > 0) await this.sleep(wait);
-    try {
-      return await this.fetchFn(url, { ...init, signal: AbortSignal.timeout(this.timeoutMs) });
-    } finally {
-      this.last.set(host, this.now());
-    }
-  }
-};
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// src/text.ts
+function fold(text2) {
+  return text2.normalize("NFD").replace(new RegExp("\\p{M}", "gu"), "").toLowerCase();
+}
 
 // src/geocode.ts
 var GOOGLE_URL = "https://places.googleapis.com/v1/places:searchText";
@@ -7709,73 +7717,6 @@ function foundPlaces(cache) {
   const map = /* @__PURE__ */ new Map();
   for (const [venue, entry] of Object.entries(cache)) if (entry?.place) map.set(venue, entry.place);
   return map;
-}
-
-// src/time.ts
-var TIMEZONE = "Europe/Budapest";
-var DATE_RE2 = /^(\d{4})-(\d{2})-(\d{2})$/;
-var TIME_RE = /^(\d{2}):(\d{2})$/;
-function parts(re, text2, what) {
-  const m = re.exec(text2);
-  if (!m) throw new Error(`invalid ${what}: ${text2}`);
-  return m.slice(1).map(Number);
-}
-function offsetMs(ts, timeZone) {
-  const fields = new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    hourCycle: "h23",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit"
-  }).formatToParts(new Date(ts));
-  const get = (type) => Number(fields.find((f) => f.type === type)?.value);
-  const local = Date.UTC(
-    get("year"),
-    get("month") - 1,
-    get("day"),
-    get("hour"),
-    get("minute"),
-    get("second")
-  );
-  return local - ts;
-}
-function zonedToUtc(date, time, timeZone) {
-  const [y = 0, mo = 1, d = 1] = parts(DATE_RE2, date, "date");
-  const [h = 0, mi = 0] = parts(TIME_RE, time, "time");
-  const wall = Date.UTC(y, mo - 1, d, h, mi);
-  const first = wall - offsetMs(wall, timeZone);
-  return new Date(wall - offsetMs(first, timeZone));
-}
-function addDays(date, days) {
-  const [y = 0, mo = 1, d = 1] = parts(DATE_RE2, date, "date");
-  return new Date(Date.UTC(y, mo - 1, d + days)).toISOString().slice(0, 10);
-}
-function localDate(at, timeZone) {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit"
-  }).format(at);
-}
-function localTime(at, timeZone) {
-  return new Intl.DateTimeFormat("en-GB", {
-    timeZone,
-    hourCycle: "h23",
-    hour: "2-digit",
-    minute: "2-digit"
-  }).format(at);
-}
-
-// src/model.ts
-function kickoff(f, timezone) {
-  return f.time ? zonedToUtc(f.date, f.time, timezone) : null;
-}
-function byKickoff(a, b) {
-  return a.date.localeCompare(b.date) || (a.time ?? "").localeCompare(b.time ?? "") || a.id.localeCompare(b.id);
 }
 
 // src/team-names.ts
@@ -13766,6 +13707,14 @@ function competitionPattern(cal) {
   return cal.competition ? new RegExp(cal.competition, "iu") : null;
 }
 
+// src/sources/types.ts
+var SourceError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "SourceError";
+  }
+};
+
 // src/sources/mlsz.ts
 var SITE = "https://adatbank.mlsz.hu";
 var AJAX = "https://ada1bank.mlsz.hu/libs/ajax.php";
@@ -14059,12 +14008,12 @@ function pickTeams(entries, cal) {
   const teams = fits.filter((e) => e.season_id === season).sort((a, b) => Number(isCup(a.competition?.name ?? "")) - Number(isCup(b.competition?.name ?? ""))).map((e) => ({ entry: e.id, competition: e.competition?.id ?? 0, name: e.competition?.name ?? "" }));
   return { key: settingsKey3(cal), season, teams };
 }
-function teamName2(t) {
+function entryName(t) {
   return (t?.short_name || t?.name || "").trim();
 }
 function toFixture(game, competition) {
-  const home = teamName2(game.homeCompetitionTeam);
-  const away = teamName2(game.awayCompetitionTeam);
+  const home = entryName(game.homeCompetitionTeam);
+  const away = entryName(game.awayCompetitionTeam);
   if (!home || !away || !game.start_date_time) return null;
   const at = new Date(game.start_date_time);
   if (Number.isNaN(at.getTime())) return null;
@@ -14475,77 +14424,6 @@ async function sendNtfy(topic, title, message, fetchFn = defaultFetch) {
   }
 }
 
-// src/publish/gist.ts
-var API2 = "https://api.github.com/gists";
-var GistError = class extends Error {
-  constructor(message) {
-    super(message);
-    this.name = "GistError";
-  }
-};
-var Gist = class {
-  token;
-  id;
-  fetchFn;
-  constructor(token, id, fetchFn = defaultFetch) {
-    this.token = token;
-    this.id = id;
-    this.fetchFn = fetchFn;
-  }
-  /** A request whose failure, whatever its cause, is a GistError naming `what` and never the URL. */
-  async request(what, url, init = {}) {
-    let response;
-    try {
-      response = await this.fetchFn(url, { ...init, signal: AbortSignal.timeout(3e4) });
-    } catch (e) {
-      throw new GistError(`${what}: ${e instanceof Error ? e.name : "request failed"}`);
-    }
-    if (!response.ok) throw new GistError(`${what}: HTTP ${response.status}`);
-    return response;
-  }
-  /** The body of a response; one cut short or not JSON is a GistError too. */
-  async read(what, response, body) {
-    try {
-      return await body(response);
-    } catch (e) {
-      throw new GistError(`${what}: ${e instanceof SyntaxError ? "not JSON" : "body unreadable"}`);
-    }
-  }
-  async call(method, body) {
-    const what = `gist ${method}`;
-    const response = await this.request(what, `${API2}/${encodeURIComponent(this.id)}`, {
-      method,
-      headers: {
-        Authorization: `Bearer ${this.token}`,
-        Accept: "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "fixtical",
-        ...body ? { "Content-Type": "application/json" } : {}
-      },
-      ...body ? { body } : {}
-    });
-    return await this.read(what, response, (r) => r.json());
-  }
-  /** The gist's files by name. */
-  async files() {
-    const data = await this.call("GET");
-    const files = /* @__PURE__ */ new Map();
-    for (const [name, file] of Object.entries(data.files ?? {})) {
-      if (file.truncated && file.raw_url) {
-        const raw = await this.request("gist file", file.raw_url);
-        files.set(name, await this.read("gist file", raw, (r) => r.text()));
-      } else {
-        files.set(name, file.content ?? "");
-      }
-    }
-    return files;
-  }
-  async update(files) {
-    const body = Object.fromEntries(Object.entries(files).map(([name, content]) => [name, { content }]));
-    await this.call("PATCH", JSON.stringify({ files: body }));
-  }
-};
-
 // src/publish/directory.ts
 import { createHash } from "node:crypto";
 import { mkdir, rename, writeFile } from "node:fs/promises";
@@ -14713,7 +14591,7 @@ function sitePages(calendars, options = {}) {
   ];
 }
 
-// src/state.ts
+// src/state/state.ts
 import { readFile as readFile2 } from "node:fs/promises";
 import { join } from "node:path";
 var STATE_FILE = "state.json";
@@ -14827,6 +14705,134 @@ async function buildSite(config, state, client, now, options) {
   await writeDirectory(options.out, results, next, { siteUrl: options.siteUrl, pages: config.pages });
   return { results, state: next };
 }
+
+// src/sources/client.ts
+var DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0 Safari/537.36";
+var Client = class {
+  fetchFn;
+  sleep;
+  now;
+  minGapMs;
+  timeoutMs;
+  userAgent;
+  last = /* @__PURE__ */ new Map();
+  constructor(options = {}) {
+    this.fetchFn = options.fetch ?? defaultFetch;
+    this.sleep = options.sleep ?? sleep;
+    this.now = options.now ?? Date.now;
+    this.minGapMs = options.minGapMs ?? 2e3;
+    this.timeoutMs = options.timeoutMs ?? 2e4;
+    this.userAgent = options.userAgent ?? DEFAULT_USER_AGENT;
+  }
+  /** The body of a 2xx answer as text. `what` names the request in errors. */
+  async text(url, what, form, extraHeaders = {}) {
+    const headers = {
+      "User-Agent": this.userAgent,
+      "Accept-Language": "hu",
+      ...extraHeaders
+    };
+    const init = { headers };
+    if (form) {
+      init.method = "POST";
+      headers["Content-Type"] = "application/x-www-form-urlencoded";
+      headers["X-Requested-With"] = "XMLHttpRequest";
+      init.body = new URLSearchParams(form).toString();
+    }
+    let response;
+    try {
+      response = await this.send(url, init).catch((e) => {
+        if (e instanceof Error && e.name === "TimeoutError") throw e;
+        return this.send(url, init);
+      });
+    } catch (e) {
+      throw new SourceError(`${what}: ${e instanceof Error ? e.name : "request failed"}`);
+    }
+    if (!response.ok) throw new SourceError(`${what}: HTTP ${response.status}`);
+    return await response.text();
+  }
+  /** One request, after the gap its host is due. */
+  async send(url, init) {
+    const host = new URL(url).host;
+    const wait = (this.last.get(host) ?? Number.NEGATIVE_INFINITY) + this.minGapMs - this.now();
+    if (wait > 0) await this.sleep(wait);
+    try {
+      return await this.fetchFn(url, { ...init, signal: AbortSignal.timeout(this.timeoutMs) });
+    } finally {
+      this.last.set(host, this.now());
+    }
+  }
+};
+
+// src/state/gist.ts
+var API2 = "https://api.github.com/gists";
+var GistError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "GistError";
+  }
+};
+var Gist = class {
+  token;
+  id;
+  fetchFn;
+  constructor(token, id, fetchFn = defaultFetch) {
+    this.token = token;
+    this.id = id;
+    this.fetchFn = fetchFn;
+  }
+  /** A request whose failure, whatever its cause, is a GistError naming `what` and never the URL. */
+  async request(what, url, init = {}) {
+    let response;
+    try {
+      response = await this.fetchFn(url, { ...init, signal: AbortSignal.timeout(3e4) });
+    } catch (e) {
+      throw new GistError(`${what}: ${e instanceof Error ? e.name : "request failed"}`);
+    }
+    if (!response.ok) throw new GistError(`${what}: HTTP ${response.status}`);
+    return response;
+  }
+  /** The body of a response; one cut short or not JSON is a GistError too. */
+  async read(what, response, body) {
+    try {
+      return await body(response);
+    } catch (e) {
+      throw new GistError(`${what}: ${e instanceof SyntaxError ? "not JSON" : "body unreadable"}`);
+    }
+  }
+  async call(method, body) {
+    const what = `gist ${method}`;
+    const response = await this.request(what, `${API2}/${encodeURIComponent(this.id)}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${this.token}`,
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "fixtical",
+        ...body ? { "Content-Type": "application/json" } : {}
+      },
+      ...body ? { body } : {}
+    });
+    return await this.read(what, response, (r) => r.json());
+  }
+  /** The gist's files by name. */
+  async files() {
+    const data = await this.call("GET");
+    const files = /* @__PURE__ */ new Map();
+    for (const [name, file] of Object.entries(data.files ?? {})) {
+      if (file.truncated && file.raw_url) {
+        const raw = await this.request("gist file", file.raw_url);
+        files.set(name, await this.read("gist file", raw, (r) => r.text()));
+      } else {
+        files.set(name, file.content ?? "");
+      }
+    }
+    return files;
+  }
+  async update(files) {
+    const body = Object.fromEntries(Object.entries(files).map(([name, content]) => [name, { content }]));
+    await this.call("PATCH", JSON.stringify({ files: body }));
+  }
+};
 
 // src/action.ts
 function input(env, name) {

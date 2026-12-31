@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { parse as parseYaml } from "yaml";
 import { SOURCES } from "./sources/index.ts";
 import { LANGUAGE, LANGUAGES, type Language } from "./texts.ts";
-import { COLOR_RE, isRecord, SLUG_RE } from "./util.ts";
+import { COLOR_RE, isRecord, SLUG_RE } from "./values.ts";
 
 export const CATEGORIES = ["men", "women", "futsal", "women-futsal", "youth"] as const;
 export type Category = (typeof CATEGORIES)[number];

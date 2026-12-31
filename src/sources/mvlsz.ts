@@ -1,9 +1,8 @@
 import type { CalendarConfig } from "../config.ts";
-import { SourceError } from "../http.ts";
-import { byKickoff, type Fixture } from "../model.ts";
+import { byKickoff, type Fixture } from "../fixture.ts";
 import { localDate, localTime } from "../time.ts";
 import { competitionPattern, isCup, page } from "./common.ts";
-import type { Resolved, Source, SourceContext } from "./types.ts";
+import { type Resolved, type Source, type SourceContext, SourceError } from "./types.ts";
 
 const NAME = "mvlsz";
 const KEY_ENV = "FIXTICAL_MVLSZ_KEY";
@@ -76,14 +75,15 @@ export function pickTeams(entries: readonly CompetitionTeam[], cal: CalendarConf
   return { key: settingsKey(cal), season, teams };
 }
 
-function teamName(t: Game["homeCompetitionTeam"]): string {
+/** The name a game gives one of its teams: the short one when it has one. */
+function entryName(t: Game["homeCompetitionTeam"]): string {
   return (t?.short_name || t?.name || "").trim();
 }
 
 /** A game of one of the calendar's entries as a fixture. */
 export function toFixture(game: Game, competition: string): Fixture | null {
-  const home = teamName(game.homeCompetitionTeam);
-  const away = teamName(game.awayCompetitionTeam);
+  const home = entryName(game.homeCompetitionTeam);
+  const away = entryName(game.awayCompetitionTeam);
   if (!home || !away || !game.start_date_time) return null;
   const at = new Date(game.start_date_time);
   if (Number.isNaN(at.getTime())) return null;

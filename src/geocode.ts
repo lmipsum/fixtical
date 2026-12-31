@@ -1,5 +1,5 @@
-import { defaultFetch, type FetchLike } from "./http.ts";
-import { fold, sleep } from "./util.ts";
+import { defaultFetch, type FetchLike, sleep } from "./http.ts";
+import { fold } from "./text.ts";
 
 /** Where a venue is: its street address and coordinates. */
 export interface Place {

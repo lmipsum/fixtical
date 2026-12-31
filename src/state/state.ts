@@ -1,8 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { PlaceCache } from "./geocode.ts";
-import type { Fixture } from "./model.ts";
-import type { Resolved } from "./sources/types.ts";
+import type { Fixture } from "../fixture.ts";
+import type { PlaceCache } from "../geocode.ts";
+import type { Resolved } from "../sources/types.ts";
 
 export const STATE_FILE = "state.json";
 

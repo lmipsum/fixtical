@@ -2,11 +2,12 @@ import { appendFile } from "node:fs/promises";
 import { collectNotes } from "./annotations.ts";
 import { type CalendarResult, fetchDue } from "./build.ts";
 import { type Config, ConfigError, loadConfig, readConfig } from "./config.ts";
-import { Client, defaultFetch, type FetchLike } from "./http.ts";
+import { defaultFetch, type FetchLike } from "./http.ts";
 import { parseTopic, sendNtfy } from "./notify/ntfy.ts";
-import { Gist, GistError } from "./publish/gist.ts";
 import { buildSite, type Keys, readKeys } from "./site.ts";
-import { emptyState, parseState, readState, STATE_FILE, type State, StateError } from "./state.ts";
+import { Client } from "./sources/client.ts";
+import { Gist, GistError } from "./state/gist.ts";
+import { emptyState, parseState, readState, STATE_FILE, type State, StateError } from "./state/state.ts";
 import { NOTIFY } from "./texts.ts";
 
 type Env = NodeJS.ProcessEnv;

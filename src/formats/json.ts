@@ -1,5 +1,5 @@
+import { type Fixture, kickoff } from "../fixture.ts";
 import { type Place, placeAddress } from "../geocode.ts";
-import { type Fixture, kickoff } from "../model.ts";
 import { teamName } from "../team-names.ts";
 
 /** Version of the JSON output's shape; raised on any incompatible change. */
