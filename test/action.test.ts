@@ -144,6 +144,15 @@ describe("action", () => {
     expect(await run(e, fakeClient(UJPEST_ROUTES).client, services().fetchFn)).toBe(0);
   });
 
+  it("fails rather than build on a gist state it cannot read", async () => {
+    const s = services();
+    s.gist.set("state.json", "{");
+    const e = await env({ FIXTICAL_GIST_TOKEN: TOKEN, FIXTICAL_GIST_ID: GIST });
+    expect(await run(e, fakeClient(UJPEST_ROUTES).client, s.fetchFn)).toBe(1);
+    expect(lines).toContain("::error title=state::previous state: not JSON");
+    expect(s.gist.get("state.json")).toBe("{");
+  });
+
   it("keeps only the state in the gist, writes it when it changed, and never prints a credential", async () => {
     const s = services(500);
     const patches = () => s.calls.filter((m) => m === "PATCH").length;

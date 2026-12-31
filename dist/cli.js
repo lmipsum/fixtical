@@ -14501,6 +14501,12 @@ function sitePages(calendars, options = {}) {
 import { readFile as readFile2 } from "node:fs/promises";
 import { join } from "node:path";
 var STATE_FILE = "state.json";
+var StateError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "StateError";
+  }
+};
 function emptyState() {
   return { schema: 1, calendars: {}, places: {} };
 }
@@ -14510,37 +14516,41 @@ function isCalendarState(value) {
 }
 function parseState(text2) {
   if (!text2) return emptyState();
+  let data;
   try {
-    const data = JSON.parse(text2);
-    if (data?.schema !== 1 || typeof data.calendars !== "object" || data.calendars === null)
-      return emptyState();
-    const calendars = {};
-    for (const [slug, cal] of Object.entries(data.calendars)) {
-      if (isCalendarState(cal)) calendars[slug] = { ...cal, failingSince: cal.failingSince ?? null };
-    }
-    const places = typeof data.places === "object" && data.places !== null && !Array.isArray(data.places) ? data.places : {};
-    const notes = {};
-    if (typeof data.notes === "object" && data.notes !== null) {
-      for (const [name, text3] of Object.entries(data.notes)) if (typeof text3 === "string") notes[name] = text3;
-    }
-    return {
-      schema: 1,
-      calendars,
-      places,
-      ...Object.keys(notes).length ? { notes } : {},
-      ...typeof data.fetchedAt === "string" ? { fetchedAt: data.fetchedAt } : {},
-      ...typeof data.digest === "string" ? { digest: data.digest } : {}
-    };
+    data = JSON.parse(text2);
   } catch {
-    return emptyState();
+    throw new StateError("previous state: not JSON");
   }
+  if (data?.schema !== 1 || typeof data.calendars !== "object" || data.calendars === null)
+    throw new StateError("previous state: not a state of schema 1");
+  const calendars = {};
+  for (const [slug, cal] of Object.entries(data.calendars)) {
+    if (isCalendarState(cal)) calendars[slug] = { ...cal, failingSince: cal.failingSince ?? null };
+  }
+  const places = typeof data.places === "object" && data.places !== null && !Array.isArray(data.places) ? data.places : {};
+  const notes = {};
+  if (typeof data.notes === "object" && data.notes !== null) {
+    for (const [name, text3] of Object.entries(data.notes)) if (typeof text3 === "string") notes[name] = text3;
+  }
+  return {
+    schema: 1,
+    calendars,
+    places,
+    ...Object.keys(notes).length ? { notes } : {},
+    ...typeof data.fetchedAt === "string" ? { fetchedAt: data.fetchedAt } : {},
+    ...typeof data.digest === "string" ? { digest: data.digest } : {}
+  };
 }
 async function readState(dir) {
+  let text2;
   try {
-    return parseState(await readFile2(join(dir, STATE_FILE), "utf8"));
-  } catch {
-    return emptyState();
+    text2 = await readFile2(join(dir, STATE_FILE), "utf8");
+  } catch (e) {
+    if (e.code === "ENOENT") return emptyState();
+    throw new StateError(`previous state: ${e.code ?? "unreadable"}`);
   }
+  return parseState(text2);
 }
 
 // src/publish/directory.ts
@@ -14637,8 +14647,15 @@ async function main(argv, env = process.env, client = new Client(), fetchFn = de
     console.log(`Not configured: no ${values.config}.`);
     return 2;
   }
-  const stateDir = values.state ?? values.out;
-  const { results } = await buildSite(config, await readState(stateDir), client, /* @__PURE__ */ new Date(), {
+  let state;
+  try {
+    state = await readState(values.state ?? values.out);
+  } catch (e) {
+    if (!(e instanceof StateError)) throw e;
+    console.error(e.message);
+    return 1;
+  }
+  const { results } = await buildSite(config, state, client, /* @__PURE__ */ new Date(), {
     out: values.out,
     keys: readKeys(env),
     fetchFn

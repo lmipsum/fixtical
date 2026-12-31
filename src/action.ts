@@ -6,7 +6,7 @@ import { Client, defaultFetch, type FetchLike } from "./http.ts";
 import { parseTopic, sendNtfy } from "./notify/ntfy.ts";
 import { Gist, GistError } from "./publish/gist.ts";
 import { buildSite, type Keys, readKeys } from "./site.ts";
-import { emptyState, parseState, readState, STATE_FILE, type State } from "./state.ts";
+import { emptyState, parseState, readState, STATE_FILE, type State, StateError } from "./state.ts";
 import { NOTIFY } from "./texts.ts";
 
 type Env = NodeJS.ProcessEnv;
@@ -34,9 +34,6 @@ function command(name: string, message: string, title?: string): void {
 function mask(...values: (string | undefined)[]): void {
   for (const v of values) if (v) console.log(`::add-mask::${v}`);
 }
-
-/** The previous state could not be read: building without it would drop the last good fixtures. */
-class StateError extends Error {}
 
 async function previousState(
   gistFiles: Map<string, string> | null,

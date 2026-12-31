@@ -57,6 +57,17 @@ describe("cli", () => {
     log.mockRestore();
   });
 
+  it("fails rather than build without a previous state it cannot read", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const dir = await mkdtemp(join(tmpdir(), "fixtical-"));
+    const config = join(dir, "fixtical.yml");
+    await writeFile(config, "calendars:\n  - club: 14374\n");
+    await writeFile(join(dir, "state.json"), "{");
+    expect(await main(["build", "--config", config, "--out", dir], {})).toBe(1);
+    expect(error.mock.calls[0]?.[0]).toBe("previous state: not JSON");
+    error.mockRestore();
+  });
+
   it("reports configuration problems", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const dir = await mkdtemp(join(tmpdir(), "fixtical-"));

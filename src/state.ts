@@ -29,6 +29,14 @@ export interface State {
   digest?: string;
 }
 
+/** The previous state could not be read: building without it would drop the last good fixtures. */
+export class StateError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "StateError";
+  }
+}
+
 export function emptyState(): State {
   return { schema: 1, calendars: {}, places: {} };
 }
@@ -43,42 +51,48 @@ function isCalendarState(value: unknown): value is CalendarState {
   );
 }
 
-/** The state from its JSON text; anything unreadable starts afresh. */
+/**
+ * The state from its JSON text; none (null or empty) is the first build.
+ * Throws StateError when the text is not a state of this schema.
+ */
 export function parseState(text: string | null): State {
   if (!text) return emptyState();
+  let data: State;
   try {
-    const data = JSON.parse(text) as State;
-    if (data?.schema !== 1 || typeof data.calendars !== "object" || data.calendars === null)
-      return emptyState();
-    const calendars: Record<string, CalendarState> = {};
-    for (const [slug, cal] of Object.entries(data.calendars)) {
-      if (isCalendarState(cal)) calendars[slug] = { ...cal, failingSince: cal.failingSince ?? null };
-    }
-    const places =
-      typeof data.places === "object" && data.places !== null && !Array.isArray(data.places)
-        ? data.places
-        : {};
-    const notes: Record<string, string> = {};
-    if (typeof data.notes === "object" && data.notes !== null) {
-      for (const [name, text] of Object.entries(data.notes)) if (typeof text === "string") notes[name] = text;
-    }
-    return {
-      schema: 1,
-      calendars,
-      places,
-      ...(Object.keys(notes).length ? { notes } : {}),
-      ...(typeof data.fetchedAt === "string" ? { fetchedAt: data.fetchedAt } : {}),
-      ...(typeof data.digest === "string" ? { digest: data.digest } : {}),
-    };
+    data = JSON.parse(text) as State;
   } catch {
-    return emptyState();
+    throw new StateError("previous state: not JSON");
   }
+  if (data?.schema !== 1 || typeof data.calendars !== "object" || data.calendars === null)
+    throw new StateError("previous state: not a state of schema 1");
+  const calendars: Record<string, CalendarState> = {};
+  for (const [slug, cal] of Object.entries(data.calendars)) {
+    if (isCalendarState(cal)) calendars[slug] = { ...cal, failingSince: cal.failingSince ?? null };
+  }
+  const places =
+    typeof data.places === "object" && data.places !== null && !Array.isArray(data.places) ? data.places : {};
+  const notes: Record<string, string> = {};
+  if (typeof data.notes === "object" && data.notes !== null) {
+    for (const [name, text] of Object.entries(data.notes)) if (typeof text === "string") notes[name] = text;
+  }
+  return {
+    schema: 1,
+    calendars,
+    places,
+    ...(Object.keys(notes).length ? { notes } : {}),
+    ...(typeof data.fetchedAt === "string" ? { fetchedAt: data.fetchedAt } : {}),
+    ...(typeof data.digest === "string" ? { digest: data.digest } : {}),
+  };
 }
 
+/** The state written into `dir`; none there is the first build. Throws StateError when it cannot be read. */
 export async function readState(dir: string): Promise<State> {
+  let text: string;
   try {
-    return parseState(await readFile(join(dir, STATE_FILE), "utf8"));
-  } catch {
-    return emptyState();
+    text = await readFile(join(dir, STATE_FILE), "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return emptyState();
+    throw new StateError(`previous state: ${(e as NodeJS.ErrnoException).code ?? "unreadable"}`);
   }
+  return parseState(text);
 }
